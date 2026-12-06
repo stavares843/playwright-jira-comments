@@ -118,6 +118,9 @@ and an `http://` URL to anything other than this machine prints a warning,
 because the credentials would cross the network unencrypted. Warnings name the
 request path (`POST /rest/api/2/issue/PROJ-1/comment`), not the full URL, and
 the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
+The same masking runs over each comment before it is posted (and over a dry
+run's `comment.txt`), along with any `user:password@` in a URL, since error
+messages and titles come from your tests and a test can print a secret.
 
 ### All options
 

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+const http = require('node:http');
 
 const Reporter = require('../lib/index');
 const { startMockJira, startHangingServer, parseMultipart } = require('./helpers/mock-jira');
@@ -530,13 +531,54 @@ test('baseUrl with credentials in it is rejected without echoing them', async (t
 
 test('network errors name the path, not the URL, and never print secrets', async (t) => {
   const out = captureConsole(t);
-  setEnv(t, { JIRA_API_TOKEN: 'tok-SECRET-123' });
   const port = await freePort();
-  await runReporter(new Reporter({ baseUrl: `http://127.0.0.1:${port}/jira`, requestTimeout: 2000 }), scenario());
+  // A context path that would show up if the URL were printed.
+  await runReporter(new Reporter({ baseUrl: `http://127.0.0.1:${port}/jira-ctx-7f3a`, requestTimeout: 2000 }), scenario());
   const line = out.warn.find((l) => l.includes('/rest/api/2/issue/'));
   assert.ok(line, 'a warning names the request path');
   assert.ok(!line.includes(`127.0.0.1:${port}`), 'the host is not printed');
+  assert.ok(!out.warn.concat(out.log).some((l) => l.includes('jira-ctx-7f3a')), 'nor the base URL\'s path');
+});
+
+test('a Jira answer that echoes the token is masked in the warning, and its detail is cut to 300 characters', async (t) => {
+  const out = captureConsole(t);
+  setEnv(t, { JIRA_API_TOKEN: 'tok-SECRET-123' });
+  // A proxy error page that repeats the Authorization header it was sent.
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(400, { 'Content-Type': 'text/html' });
+    res.end(`<p>bad request, token tok-SECRET-123</p>${'x'.repeat(1000)}`);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await runReporter(new Reporter({ baseUrl: `http://127.0.0.1:${server.address().port}` }), [makeTest({ title: 'a @PROJ-1' })]);
+  const line = out.warn.find((l) => l.includes('HTTP 400'));
+  assert.ok(line, 'the answer is reported');
+  assert.ok(line.includes('token ***'), line.slice(0, 200));
   assert.ok(!out.warn.concat(out.log).some((l) => l.includes('tok-SECRET-123')));
+  assert.ok(line.includes('x'.repeat(250)) && !line.includes('x'.repeat(300)), 'the detail is the first 300 characters');
+});
+
+test('secrets in error messages and titles are masked in the comment, posted or written by a dry run', async (t) => {
+  captureConsole(t);
+  setEnv(t, { JIRA_API_TOKEN: 'tok-SECRET-123' });
+  const leaky = () => [makeTest({
+    title: 'logs in as https://admin:hunter22@app.example.com @PROJ-1',
+    results: [{ status: 'failed', errors: [{ message: 'Error: 401 with Authorization: Bearer tok-SECRET-123' }] }],
+  })];
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), leaky());
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(!body.includes('tok-SECRET-123') && !body.includes('hunter22'), body);
+  assert.ok(body.includes('Bearer ***'));
+  assert.ok(body.includes('https://***@app.example.com'));
+
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await runReporter(new Reporter({ dryRun: true, outputDir: dir }), leaky());
+  const written = fs.readFileSync(path.join(dir, 'PROJ-1', 'comment.txt'), 'utf8');
+  assert.ok(!written.includes('tok-SECRET-123') && !written.includes('hunter22'));
+  assert.ok(written.includes('Bearer ***'));
 });
 
 test('an http:// baseUrl to another host is a warning; loopback is not', async (t) => {
