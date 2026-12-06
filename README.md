@@ -305,6 +305,13 @@ marked failed when anything sent to Jira fails.
 
 ## Limits
 
+- Titles, file names and notes are escaped for wiki markup: the characters
+  with a meaning in markup (`| { } [ ] * _ + ^ ~ ? ! # -`) get a backslash, a
+  backslash becomes `&#92;`, and emoticon shortcuts such as `(y)`, `(i)`, `(/)`
+  and `:)` are broken with an HTML entity so they do not turn into icons. Error
+  messages go inside `{code}` blocks unescaped. These rules were checked
+  against Atlassian's wiki markup documentation; they have not been verified
+  on a live Jira site, so report anything that renders oddly.
 - Comments use the REST API v2 and wiki markup. Jira Cloud still accepts v2,
   and converts the markup for its new editor. Atlassian Document Format (v3) is
   not supported.

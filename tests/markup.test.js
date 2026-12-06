@@ -26,6 +26,14 @@ test('escapeText escapes the characters that break tables, macros and links', ()
   assert.equal(escapeText('?? #1'), '\\?\\? \\#1');
 });
 
+test('escapeText keeps emoticon shortcuts from rendering as icons', () => {
+  assert.equal(escapeText('works (y) not (n) info (i)'), 'works &#40;y) not &#40;n) info &#40;i)');
+  assert.equal(escapeText('(/) (x) (on) (off) (flag) (flagoff) (*g)'), '&#40;/) &#40;x) &#40;on) &#40;off) &#40;flag) &#40;flagoff) &#40;\\*g)');
+  assert.equal(escapeText('(!) (+) (-) (?)'), '&#40;\\!) &#40;\\+) &#40;\\-) &#40;\\?)');
+  assert.equal(escapeText('ok :) no :( :P :D ;)'), 'ok &#58;) no &#58;( &#58;P &#58;D &#59;)');
+  assert.equal(escapeText('(yes) a:b c;d https://x.example'), '(yes) a:b c;d https://x.example', 'leaves look-alikes alone');
+});
+
 test('escapeText turns a backslash into an entity, so it is not read as an escape or a line break', () => {
   assert.equal(escapeText('C:\\temp\\x'), 'C:&#92;temp&#92;x');
   assert.equal(escapeText('a\\\\b'), 'a&#92;&#92;b');
