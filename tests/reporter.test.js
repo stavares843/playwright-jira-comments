@@ -657,6 +657,36 @@ test('a 5xx that outlasts the retries opens the circuit breaker; later issues ar
   assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
 });
 
+test('uploads stop in time to leave room for every comment, estimated from the slowest answer', { timeout: 20_000 }, async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { delay: 100 });
+  const shots = Array.from({ length: 12 }, (_, i) => ({ name: `shot ${i}`, contentType: 'image/png', body: PNG }));
+  const tests = [
+    makeTest({ title: 'many screenshots @PROJ-1', results: [{ status: 'passed', attachments: shots }] }),
+    makeTest({ title: 'one @PROJ-2' }),
+    makeTest({ title: 'two @PROJ-3' }),
+  ];
+  await runReporter(new Reporter({ baseUrl: jira.url, totalTimeout: 1200 }), tests);
+  const comments = jira.requests.filter((r) => r.path.endsWith('/comment')).map((r) => r.key);
+  assert.deepEqual(comments, ['PROJ-1', 'PROJ-2', 'PROJ-3'], 'every issue got its comment');
+  const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments')).length;
+  // Estimating from requestTimeout (30 s) would have left no time for any upload.
+  assert.ok(uploads >= 3 && uploads < 12, `${uploads} uploads`);
+  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-1' && r.path.endsWith('/comment')).body.toString()).body;
+  assert.equal(body.split('could not be uploaded (time limit)').length - 1, 12 - uploads);
+  assert.ok(out.warn.some((l) => l.includes(`PROJ-1: ${12 - uploads} screenshots were not uploaded, to leave time before totalTimeout (1200ms)`)));
+  assert.ok(!out.warn.some((l) => l.includes('not reported')));
+});
+
+test('with time to spare, every screenshot is uploaded', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { delay: 20 });
+  const shots = Array.from({ length: 5 }, (_, i) => ({ name: `shot ${i}`, contentType: 'image/png', body: PNG }));
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1', results: [{ status: 'passed', attachments: shots }] })]);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/attachments')).length, 5);
+  assert.ok(!out.warn.some((l) => l.includes('to leave time')));
+});
+
 test('maxAttempts: 1 turns retries off', async (t) => {
   captureConsole(t);
   const jira = await withMock(t, { fail: { comment: 503 } });

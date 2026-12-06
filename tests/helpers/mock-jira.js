@@ -20,6 +20,7 @@ const net = require('node:net');
  * options.script: { [routeName]: [{ status, headers }] } answers given, in
  *   order, to the first calls of that route before it behaves normally (for
  *   429 and 5xx answers with a Retry-After header)
+ * options.delay: milliseconds to wait before every answer that is not scripted
  * options.hang: [routeName] routes that never answer (the request is kept
  *   open until the server closes)
  * options.attachments: { [key]: [{ id, filename }] } attachments the issues
@@ -62,10 +63,11 @@ async function startMockJira(options = {}) {
       };
       requests.push(record);
 
-      const send = (status, data) => {
+      const answer = (status, data) => {
         res.writeHead(status, data === undefined ? {} : { 'Content-Type': 'application/json' });
         res.end(data === undefined ? undefined : JSON.stringify(data));
       };
+      const send = (status, data) => (options.delay ? setTimeout(answer, options.delay, status, data) : answer(status, data));
 
       if (del) {
         if (script.attachmentDelete && script.attachmentDelete.length) {

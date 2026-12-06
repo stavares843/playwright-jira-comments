@@ -336,7 +336,13 @@ after the [retries](#retries), on any call other than a screenshot upload,
 means Jira itself is in trouble, so the reporter stops there: no further calls are made, and one warning lists the issues that
 were not reported. `totalTimeout` (two minutes by
 default) caps the time spent on Jira for the whole run, so a Jira that accepts
-connections but never answers cannot hold up the end of a CI job.
+connections but never answers cannot hold up the end of a CI job. Within
+it, screenshots are not allowed to use up the time the comments need: before
+each upload, the reporter estimates the calls still to make for this issue
+and the ones after it (the comment, and the transition and reassignment when
+set) at the slowest answer Jira has given so far, and stops uploading when
+the time left would not cover them. Each screenshot left out says "(time
+limit)" in the comment, and a warning says how many there were.
 
 ### Retries
 
