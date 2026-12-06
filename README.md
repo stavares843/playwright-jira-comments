@@ -24,7 +24,7 @@ Run: 2026-12-06T11:08:06Z, took 1.7s, [CI run|https://github.com/example/shop/ac
 |checkout › applies a \{discount\} code|(x) failed|589ms|
 
 h4. (/) checkout › shows the total
-!shows-the-total-mxbqms2f1fcf-1.png|thumbnail!
+!pwjc-3f9a1c0b7e-shows-the-total-mxbqms2f1fcf-1.png|thumbnail!
 
 h4. (x) checkout › applies a \{discount\} code
 {{checkout.spec.js:10}}
@@ -35,7 +35,7 @@ Locator:  locator('#d')
 Expected: "10% off"
 Received: "no discount"
 {code}
-!applies-a-discount-code-mxbqms2f1fcf-2.png|thumbnail!
+!pwjc-8d24e6a913-applies-a-discount-code-mxbqms2f1fcf-2.png|thumbnail!
 ```
 
 Jira renders that as a red FAIL line, a table with tick and cross icons, the
@@ -134,6 +134,7 @@ found after the tests.
 | `transitions` | none | `{ pass, fail }`, each a transition id (`'31'`), a transition name or the name of the target status (`'Ready for Release'`). |
 | `assignOnFail` | none | Reassign a failing issue: `{ accountId }` on Cloud, `{ name }` on Server/Data Center. |
 | `screenshots` | `'all'` | `'all'`, `'failed'` (only from failing tests) or `'none'`. |
+| `attachments` | `'append'` | `'append'` keeps every earlier screenshot on the issue. `'replace'` first deletes the screenshots this reporter uploaded in earlier runs for the same tests. See [Screenshots](#screenshots). |
 | `imageWidth` | none | Embed images at this width (`!file.png\|width=600!`) instead of as thumbnails. |
 | `maxErrorLength` | `3000` | Longer error messages are cut, with a note saying how much. |
 | `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. |
@@ -225,10 +226,23 @@ takes with `screenshot: 'on'` or `'only-on-failure'`, and the ones you add with
 `testInfo.attach(name, { body, contentType: 'image/png' })`. Traces, videos and
 other files are not uploaded.
 
-Each upload gets a filename built from the test title, a run id and a counter
-(`shows-the-total-mxbqms2f1fcf-1.png`), so a second run adds new attachments
-next to the old ones instead of replacing them, and every comment keeps showing
-its own images.
+Each upload gets a filename built from `pwjc-`, a hash of the test's project,
+file and titles, the test title, a run id and a counter
+(`pwjc-3f9a1c0b7e-shows-the-total-mxbqms2f1fcf-1.png`). The hash stays the
+same from run to run for the same test.
+
+With `attachments: 'append'` (the default), a second run adds new attachments
+next to the old ones, and every comment keeps showing its own images.
+
+With `attachments: 'replace'`, before uploading for an issue the reporter
+lists the issue's attachments and deletes the ones whose filename starts with
+`pwjc-` and the hash of one of that issue's tests, then uploads the new ones.
+Attachments added by people, by other tools or for other tests are left alone,
+and so are screenshots uploaded by versions of this reporter that did not use
+the `pwjc-` prefix. Earlier comments still point at the deleted files, so
+their images show as missing; only the newest comment has its screenshots. A
+delete that Jira refuses is a warning, and the upload and comment go ahead.
+In a dry run, `attachments.json` lists the prefixes that would be deleted.
 
 Uploads go to `POST /rest/api/2/issue/{key}/attachments` as multipart form data
 with `X-Atlassian-Token: no-check`. If Jira refuses an upload with a 4xx (a file
@@ -360,7 +374,8 @@ marked failed when anything sent to Jira fails.
   `{code}`, `{noformat}` or `{panel}` block left open is closed, and a note
   says the comment was cut.
 - One comment per issue per run. Results are not merged with earlier comments,
-  and old comments and attachments are never edited or deleted.
+  and old comments are never edited or deleted. Old attachments are deleted
+  only with `attachments: 'replace'`, and only this reporter's own.
 - When the same Playwright run uses several projects (browsers), each project's
   test is its own row, prefixed with the project name.
 - Images larger than your Jira site's attachment limit are rejected by Jira and

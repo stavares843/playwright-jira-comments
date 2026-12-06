@@ -21,6 +21,11 @@ declare namespace JiraCommentsReporter {
     assignOnFail?: { accountId: string } | { name: string };
     /** Which image attachments to upload. Default 'all'. */
     screenshots?: 'all' | 'failed' | 'none';
+    /**
+     * 'append' (default) keeps every earlier screenshot on the issue. 'replace'
+     * first deletes the screenshots this reporter uploaded before for the same tests.
+     */
+    attachments?: 'append' | 'replace';
     /** Embed images at this width instead of as thumbnails. */
     imageWidth?: number;
     /** Longest error message shown before it is cut. Default 3000. */

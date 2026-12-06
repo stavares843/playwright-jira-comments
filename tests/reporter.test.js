@@ -149,6 +149,81 @@ test('re-runs use new filenames, so attachments never collide', async (t) => {
   assert.equal(new Set(names).size, 4);
 });
 
+const uploadedNames = (jira) => jira.requests
+  .filter((r) => r.path.endsWith('/attachments'))
+  .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
+
+test('every upload starts with pwjc- and a per-test hash that stays the same across runs', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
+  const prefixes = uploadedNames(jira).map((n) => n.match(/^pwjc-[0-9a-f]{10}-/)[0]);
+  assert.equal(prefixes.length, 4);
+  assert.equal(new Set(prefixes).size, 2, 'one prefix per test');
+  assert.deepEqual(prefixes.slice(0, 2), prefixes.slice(2), 'the same prefixes on the second run');
+});
+
+test('attachments: append (the default) keeps earlier screenshots and deletes nothing', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url, attachments: 'append' }), scenario());
+  assert.equal(jira.attachments.get('PROJ-123').length, 4);
+  assert.ok(!jira.requests.some((r) => r.method === 'DELETE' || r.query === '?fields=attachment'));
+});
+
+test('attachments: replace deletes this reporter\'s earlier screenshots of the same tests, and nothing else', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { attachments: { 'PROJ-123': [{ id: '1', filename: 'design-mockup.png' }, { id: '2', filename: 'pwjc-0123456789-other-test-abc-1.png' }] } });
+  await runReporter(new Reporter({ baseUrl: jira.url, attachments: 'replace' }), scenario());
+  assert.ok(!jira.requests.some((r) => r.method === 'DELETE'), 'nothing of ours to delete on the first run');
+  const first = jira.attachments.get('PROJ-123').map((a) => a.filename);
+  const before = jira.requests.length;
+
+  await runReporter(new Reporter({ baseUrl: jira.url, attachments: 'replace' }), scenario());
+  const deleted = jira.requests.filter((r) => r.method === 'DELETE').map((r) => r.path.split('/').pop());
+  assert.equal(deleted.length, 2);
+  const left = jira.attachments.get('PROJ-123').map((a) => a.filename);
+  assert.ok(left.includes('design-mockup.png'), 'an attachment someone else added stays');
+  assert.ok(left.includes('pwjc-0123456789-other-test-abc-1.png'), 'another test\'s screenshot stays');
+  assert.ok(first.slice(2).every((f) => !left.includes(f)), 'the first run\'s screenshots are gone');
+  assert.equal(left.length, 4);
+
+  const order = jira.requests.slice(before)
+    .filter((r) => r.key === 'PROJ-123' || r.method === 'DELETE')
+    .map((r) => `${r.method} ${r.path.split('/').pop()}`);
+  assert.deepEqual(
+    order,
+    ['GET PROJ-123', `DELETE ${deleted[0]}`, `DELETE ${deleted[1]}`, 'POST attachments', 'POST attachments', 'POST comment'],
+    'old ones go before the new uploads',
+  );
+  assert.ok(out.log.some((l) => l.includes('PROJ-123') && l.includes('2 old screenshots removed')));
+});
+
+test('attachments: replace with a failed delete still uploads and comments, with a warning', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { attachments: { 'PROJ-123': [{ id: '7', filename: 'x' }] }, fail: { attachmentDelete: 403 } });
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
+  const ours = jira.attachments.get('PROJ-123').filter((a) => a.filename.startsWith('pwjc-'));
+  jira.requests.length = 0;
+  await runReporter(new Reporter({ baseUrl: jira.url, attachments: 'replace' }), scenario());
+  assert.equal(jira.requests.filter((r) => r.method === 'DELETE').length, ours.length);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/attachments')).length, 2);
+  assert.ok(jira.requests.some((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')));
+  assert.ok(out.warn.some((l) => l.includes('was not removed') && l.includes('HTTP 403')));
+});
+
+test('a dry run with attachments: replace lists the prefixes it would delete', async (t) => {
+  captureConsole(t);
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await runReporter(new Reporter({ dryRun: true, outputDir: dir, attachments: 'replace' }), scenario());
+  const list = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-123', 'attachments.json'), 'utf8'));
+  assert.equal(list.replaceAttachmentsStartingWith.length, 2);
+  for (const a of list.attachments) assert.ok(list.replaceAttachmentsStartingWith.some((p) => a.filename.startsWith(p)));
+});
+
 test('a skipped test makes the issue FAIL by default, and not with partialIsFail: false', async (t) => {
   captureConsole(t);
   const tests = () => [
@@ -280,7 +355,7 @@ test('imageWidth, commentHeader as a function, and screenshots: failed', async (
   assert.equal(uploads.length, 1, 'only the failing test screenshot');
   const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')).body.toString()).body;
   assert.ok(body.startsWith('h2. Nightly run for PROJ-123: FAIL\n'));
-  assert.match(body, /!rejects-an-expired-card-proj-123-[a-z0-9]+-1\.png\|width=640!/);
+  assert.match(body, /!pwjc-[0-9a-f]{10}-rejects-an-expired-card-proj-123-[a-z0-9]+-1\.png\|width=640!/);
 });
 
 test('a failed upload still posts the comment, with a note in place of the image', async (t) => {
@@ -646,6 +721,7 @@ test('invalid options stop the run at startup, in the constructor', () => {
   assert.throws(() => new Reporter({ totalTimeout: '2m' }), /invalid option: totalTimeout must be a positive number/);
   assert.throws(() => new Reporter({ requestTimeout: 0 }), /requestTimeout must be a positive number/);
   assert.throws(() => new Reporter({ screenshots: 'some' }), /screenshots must be 'all', 'failed' or 'none'/);
+  assert.throws(() => new Reporter({ attachments: 'overwrite' }), /attachments must be 'append' or 'replace'/);
   assert.throws(() => new Reporter({ maxAttempts: 0 }), /maxAttempts must be a whole number of 1 or more/);
   assert.throws(() => new Reporter({ maxRetryWait: -1 }), /maxRetryWait must be a number of milliseconds/);
   assert.throws(() => new Reporter({ keyPattern: '^A-\\d+|^B-\\d+' }), /keyPattern must not contain/);
