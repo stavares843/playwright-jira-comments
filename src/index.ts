@@ -293,23 +293,8 @@ class JiraCommentsReporter implements Reporter {
 
     let client: JiraClient | undefined;
     if (!config.dryRun) {
-      if (!config.baseUrl) {
-        const msg = 'no Jira baseUrl (set the baseUrl option or JIRA_BASE_URL); results were not sent.';
-        problems.push(msg);
-        this.warn(msg);
-        return;
-      }
-      if (isInsecureBaseUrl(config.baseUrl)) {
-        this.warn('baseUrl uses http://, so the Jira credentials are sent unencrypted. Use https://.');
-      }
-      const resolved = resolveCredentials(process.env);
-      for (const n of resolved.notes) this.log(n);
-      if ('error' in resolved) {
-        problems.push(resolved.error);
-        this.warn(`${resolved.error}; results were not sent.`);
-        return;
-      }
-      client = new JiraClient({ ...config, baseUrl: config.baseUrl, credentials: resolved.credentials, deadline: Date.now() + config.totalTimeout });
+      client = this.createClient(config, problems);
+      if (!client) return;
     }
 
     const runId = newRunId();
@@ -344,6 +329,27 @@ class JiraCommentsReporter implements Reporter {
     }
   }
 
+  /** @internal A client for config.baseUrl and the environment's credentials, or undefined after noting why not. */
+  private createClient(config: T.Config, problems: string[]): JiraClient | undefined {
+    if (!config.baseUrl) {
+      const msg = 'no Jira baseUrl (set the baseUrl option or JIRA_BASE_URL); results were not sent.';
+      problems.push(msg);
+      this.warn(msg);
+      return undefined;
+    }
+    if (isInsecureBaseUrl(config.baseUrl)) {
+      this.warn('baseUrl uses http://, so the Jira credentials are sent unencrypted. Use https://.');
+    }
+    const resolved = resolveCredentials(process.env);
+    for (const n of resolved.notes) this.log(n);
+    if ('error' in resolved) {
+      problems.push(resolved.error);
+      this.warn(`${resolved.error}; results were not sent.`);
+      return undefined;
+    }
+    return new JiraClient({ ...config, baseUrl: config.baseUrl, credentials: resolved.credentials, deadline: Date.now() + config.totalTimeout });
+  }
+
   /** @internal Work out the verdict, the rows and the screenshots to upload for one issue. */
   private prepareIssue(config: T.Config, fullResult: FullResult | undefined, key: string, entries: Entry[], runId: string): Prepared {
     const counts: T.Counts = { total: entries.length, passed: 0, failed: 0, skipped: 0, notRun: 0, flaky: 0 };
@@ -351,26 +357,13 @@ class JiraCommentsReporter implements Reporter {
       counts[e.category]++;
       if (e.flaky) counts.flaky++;
     }
-    // Tests that did not run say nothing about the issue, though they do block a status change.
-    let verdict: T.Verdict = 'PASS';
-    if (counts.failed > 0 || counts.passed === 0) verdict = 'FAIL';
-    if (config.partialIsFail && counts.skipped > 0) verdict = 'FAIL';
-
-    // Reasons not to transition or reassign: the evidence is incomplete.
-    const holdBack: string[] = [];
-    const stopped = fullResult && STOPPED_EARLY[fullResult.status];
-    if (stopped) holdBack.push(stopped);
-    const shard = this.shard();
-    if (shard) holdBack.push(`this is shard ${shard.current} of ${shard.total}, which saw only part of the run`);
-    const missing = this.missingShards(config);
-    if (missing) holdBack.push(missing);
-    if (counts.notRun) holdBack.push(`${counts.notRun} linked ${counts.notRun === 1 ? 'test' : 'tests'} did not run`);
+    const verdict = verdictFor(config, counts);
+    const holdBack = this.holdBackReasons(config, fullResult, counts);
 
     const projects = new Set(entries.map((e) => projectName(e.test)));
     const rootDir = (this.playwrightConfig && this.playwrightConfig.rootDir) || process.cwd();
 
     const uploads: Upload[] = [];
-    let seq = 0;
     const tests = entries.map((e): CommentTest => {
       const titles = authoredTitles(e.test).join(' › ');
       const project = projectName(e.test);
@@ -382,21 +375,8 @@ class JiraCommentsReporter implements Reporter {
         ? `${path.relative(rootDir, e.test.location.file) || e.test.location.file}:${e.test.location.line}`
         : undefined;
 
-      const screenshots: Upload[] = [];
-      const wantShots = config.screenshots === 'all' || (config.screenshots === 'failed' && e.category === 'failed');
-      if (wantShots && e.result) {
-        for (const a of e.result.attachments || []) {
-          if (!a.contentType || !a.contentType.startsWith('image/')) continue;
-          const source: ShotSource | undefined = a.body ? { body: a.body, path: a.path } : a.path ? { path: a.path } : undefined;
-          if (!source) continue;
-          seq++;
-          const ext = EXTENSIONS[a.contentType] || (a.path && path.extname(a.path).slice(1)) || 'png';
-          const filename = `${attachmentPrefix(e.test)}${slugify(e.test.title)}-${runId}-${seq}.${ext}`;
-          const shot: Upload = { ...source, name: a.name, filename, uploadAs: filename, contentType: a.contentType };
-          screenshots.push(shot);
-          uploads.push(shot);
-        }
-      }
+      const screenshots = screenshotsFor(config, e, runId, uploads.length);
+      uploads.push(...screenshots);
 
       return {
         title,
@@ -423,6 +403,19 @@ class JiraCommentsReporter implements Reporter {
       : [];
     const prefixes = [...new Set(entries.map((e) => attachmentPrefix(e.test)))];
     return { key, verdict, counts, tests, run, uploads, notes, holdBack, prefixes };
+  }
+
+  /** @internal Reasons not to transition or reassign: the evidence is incomplete. */
+  private holdBackReasons(config: T.Config, fullResult: FullResult | undefined, counts: T.Counts): string[] {
+    const holdBack: string[] = [];
+    const stopped = fullResult && STOPPED_EARLY[fullResult.status];
+    if (stopped) holdBack.push(stopped);
+    const shard = this.shard();
+    if (shard) holdBack.push(`this is shard ${shard.current} of ${shard.total}, which saw only part of the run`);
+    const missing = this.missingShards(config);
+    if (missing) holdBack.push(missing);
+    if (counts.notRun) holdBack.push(`${counts.notRun} linked ${counts.notRun === 1 ? 'test' : 'tests'} did not run`);
+    return holdBack;
   }
 
   /** @internal Move the issue, unless a rerun finds it already where the transition leads. Returns what was done. */
@@ -525,19 +518,36 @@ class JiraCommentsReporter implements Reporter {
       removed = await this.removeOldAttachments(client, key, prepared.prefixes, note);
     }
 
+    const { uploaded, skippedForTime } = await this.uploadScreenshots(client, key, prepared.uploads, callsLeft, note);
+    if (skippedForTime) {
+      this.warn(`${key}: ${skippedForTime} ${skippedForTime === 1 ? 'screenshot was' : 'screenshots were'} not uploaded, to leave time `
+        + `before totalTimeout (${config.totalTimeout}ms) for the comments; raise totalTimeout to upload them.`);
+    }
+
+    // A test can print a token or a URL with a password: mask them before they reach Jira.
+    await client.addComment(key, redact(this.finalText(config, prepared)));
+    const done = [`${prepared.verdict}, comment posted`];
+    if (prepared.omitted && prepared.omitted.count) done.push(`${prepared.omitted.count} rows left out to fit Jira's size limit`);
+    if (prepared.uploads.length) done.push(`${uploaded}/${prepared.uploads.length} screenshots`);
+    if (removed) done.push(`${removed} old ${removed === 1 ? 'screenshot' : 'screenshots'} removed`);
+    done.push(...await this.applyActions(client, config, key, prepared, note));
+    this.log(`${key}: ${done.join(', ')}.`);
+  }
+
+  /**
+   * @internal Upload in order until one gets no answer, which skips the rest, or until the calls
+   * still to make would not fit before totalTimeout. A screenshot that is not uploaded loses its filename.
+   */
+  private async uploadScreenshots(
+    client: JiraClient, key: string, uploads: Upload[], callsLeft: number, note: (msg: string) => void,
+  ): Promise<{ uploaded: number; skippedForTime: number }> {
     let uploaded = 0;
-    let skipRest: string | undefined;
-    let skippedForTime = 0;
-    for (const shot of prepared.uploads) {
+    for (const [i, shot] of uploads.entries()) {
       // Keep time for this upload and every call still to make, each at the slowest answer so far.
-      if (!skipRest && client.slowest > 0 && client.timeLeft() < (callsLeft + 1) * client.slowest) {
-        skipRest = SHOT_REASONS.timeLimit;
-      }
-      if (skipRest) {
-        shot.filename = undefined;
-        shot.reason = skipRest;
-        if (skipRest === SHOT_REASONS.timeLimit) skippedForTime++;
-        continue;
+      if (client.slowest > 0 && client.timeLeft() < (callsLeft + 1) * client.slowest) {
+        const rest = uploads.slice(i);
+        skipShots(rest, SHOT_REASONS.timeLimit);
+        return { uploaded, skippedForTime: rest.length };
       }
       try {
         const data = await readShot(shot);
@@ -550,23 +560,17 @@ class JiraCommentsReporter implements Reporter {
         note(`screenshot "${shot.name}" was not uploaded: ${messageOf(err)}`);
         shot.filename = undefined;
         if (err instanceof JiraError && err.noAnswer) {
-          shot.reason = SHOT_REASONS.unreachable;
-          skipRest = SHOT_REASONS.unreachable;
+          skipShots(uploads.slice(i), SHOT_REASONS.unreachable);
+          break;
         }
       }
     }
-    if (skippedForTime) {
-      this.warn(`${key}: ${skippedForTime} ${skippedForTime === 1 ? 'screenshot was' : 'screenshots were'} not uploaded, to leave time `
-        + `before totalTimeout (${config.totalTimeout}ms) for the comments; raise totalTimeout to upload them.`);
-    }
+    return { uploaded, skippedForTime: 0 };
+  }
 
-    // A test can print a token or a URL with a password: mask them before they reach Jira.
-    await client.addComment(key, redact(this.finalText(config, prepared)));
-    const done = [`${prepared.verdict}, comment posted`];
-    if (prepared.omitted && prepared.omitted.count) done.push(`${prepared.omitted.count} rows left out to fit Jira's size limit`);
-    if (prepared.uploads.length) done.push(`${uploaded}/${prepared.uploads.length} screenshots`);
-    if (removed) done.push(`${removed} old ${removed === 1 ? 'screenshot' : 'screenshots'} removed`);
-
+  /** @internal Transition and reassign as configured, after the comment. Returns what was done. */
+  private async applyActions(client: JiraClient, config: T.Config, key: string, prepared: Prepared, note: (msg: string) => void): Promise<string[]> {
+    const done: string[] = [];
     const wanted = this.wantedTransition(config, prepared);
     if (wanted !== undefined) {
       try {
@@ -581,17 +585,17 @@ class JiraCommentsReporter implements Reporter {
       done.push(`no transition or reassignment (${prepared.holdBack.join(', ')})`);
     }
 
-    if (this.wantedAssignee(config, prepared)) {
+    const assignee = this.wantedAssignee(config, prepared);
+    if (assignee) {
       try {
-        await client.assign(key, config.assignOnFail!);
+        await client.assign(key, assignee);
         done.push('reassigned');
       } catch (err: unknown) {
         if (client.stopped) throw err;
         note(`reassign failed: ${messageOf(err)}`);
       }
     }
-
-    this.log(`${key}: ${done.join(', ')}.`);
+    return done;
   }
 
   /** @internal attachments: 'replace': delete this reporter's earlier uploads for these tests, by filename prefix only. */
@@ -674,6 +678,36 @@ function commentOptions(config: T.Config, prepared: Prepared): CommentOptions {
     ? config.commentHeader({ key: prepared.key, verdict: prepared.verdict, counts: prepared.counts })
     : config.commentHeader;
   return { header, imageWidth: config.imageWidth, maxErrorLength: config.maxErrorLength };
+}
+
+/** Tests that did not run say nothing about the issue, though they do block a status change. */
+function verdictFor(config: T.Config, counts: T.Counts): T.Verdict {
+  if (counts.failed > 0 || counts.passed === 0) return 'FAIL';
+  if (config.partialIsFail && counts.skipped > 0) return 'FAIL';
+  return 'PASS';
+}
+
+/** The image attachments of one test to upload; seq is how many screenshots the issue already has. */
+function screenshotsFor(config: T.Config, e: Entry, runId: string, seq: number): Upload[] {
+  const wanted = config.screenshots === 'all' || (config.screenshots === 'failed' && e.category === 'failed');
+  if (!wanted || !e.result) return [];
+  const shots: Upload[] = [];
+  for (const a of e.result.attachments || []) {
+    if (!a.contentType || !a.contentType.startsWith('image/')) continue;
+    const source: ShotSource | undefined = a.body ? { body: a.body, path: a.path } : a.path ? { path: a.path } : undefined;
+    if (!source) continue;
+    const ext = EXTENSIONS[a.contentType] || (a.path && path.extname(a.path).slice(1)) || 'png';
+    const filename = `${attachmentPrefix(e.test)}${slugify(e.test.title)}-${runId}-${seq + shots.length + 1}.${ext}`;
+    shots.push({ ...source, name: a.name, filename, uploadAs: filename, contentType: a.contentType });
+  }
+  return shots;
+}
+
+function skipShots(shots: Upload[], reason: string): void {
+  for (const shot of shots) {
+    shot.filename = undefined;
+    shot.reason = reason;
+  }
 }
 
 function readShot(shot: ShotSource): Uint8Array | Promise<Uint8Array> {

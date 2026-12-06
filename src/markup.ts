@@ -271,17 +271,19 @@ export function fitComment(
   );
   const limit = (tests: CommentTest[]): number => (reserveForNotes ? budget - noteReserve(tests, options.imageWidth) : budget);
 
+  // Shorter errors first, then fewer errors at the shortest length; the last step is as small as it goes.
   const base = options.maxErrorLength || 3000;
   const lengths = [base, ...ERROR_LENGTHS.filter((l) => l < base)];
-  for (const len of lengths) {
-    const text = render(report.tests, len, prior);
-    if (text.length <= limit(report.tests)) return { text, tests: report.tests, omitted: prior, maxErrorLength: len };
+  const shortest = lengths[lengths.length - 1];
+  const steps: { maxErrorLength: number; maxErrors?: number }[] = [
+    ...lengths.map((maxErrorLength) => ({ maxErrorLength })),
+    ...ERROR_COUNTS.map((maxErrors) => ({ maxErrorLength: shortest, maxErrors })),
+  ];
+  for (const step of steps) {
+    const text = render(report.tests, step.maxErrorLength, prior, step.maxErrors);
+    if (text.length <= limit(report.tests)) return { text, tests: report.tests, omitted: prior, ...step };
   }
-  const len = lengths[lengths.length - 1];
-  for (const maxErrors of ERROR_COUNTS) {
-    const text = render(report.tests, len, prior, maxErrors);
-    if (text.length <= limit(report.tests)) return { text, tests: report.tests, omitted: prior, maxErrorLength: len, maxErrors };
-  }
+  const len = shortest;
   const maxErrors = ERROR_COUNTS[ERROR_COUNTS.length - 1];
   if (keepRows) {
     const text = cutToFit(render(report.tests, len, prior, maxErrors), budget, CUT_NOTE);
