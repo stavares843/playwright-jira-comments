@@ -3,7 +3,7 @@ import path = require('node:path');
 import crypto = require('node:crypto');
 import type { FullConfig, FullResult, Reporter, Suite } from '@playwright/test/reporter';
 
-import { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOptionsPassed, isInsecureBaseUrl } from './config';
+import { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOptionsPassed } from './config';
 import { mask } from './mask';
 import { compileKeyMatchers, issueKeysForTest, authoredTitles } from './keys';
 import type { KeyedTest } from './keys';
@@ -337,9 +337,6 @@ class JiraCommentsReporter implements Reporter {
       problems.push(msg);
       this.warn(msg);
       return undefined;
-    }
-    if (isInsecureBaseUrl(config.baseUrl)) {
-      this.warn('baseUrl uses http://, so the Jira credentials are sent unencrypted. Use https://.');
     }
     const resolved = resolveCredentials(process.env);
     for (const n of resolved.notes) this.log(n);

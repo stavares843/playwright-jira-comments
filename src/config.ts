@@ -36,7 +36,10 @@ function githubRunUrl(env: Env): string | undefined {
   return undefined;
 }
 
-const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+/** True for a host on this machine: localhost, *.localhost, 127.x.x.x or [::1]. */
+function isLocalHost(host: string): boolean {
+  return /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i.test(host);
+}
 
 /** baseUrl without a trailing slash. Messages never repeat the value: it may hold a secret. */
 export function checkBaseUrl(value: unknown): string {
@@ -52,16 +55,14 @@ export function checkBaseUrl(value: unknown): string {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     throw new Error(`baseUrl must start with https:// (got ${url.protocol}//)`);
   }
+  // Credentials go with every request, so plain http:// is only for a server on this machine.
+  if (url.protocol === 'http:' && !isLocalHost(url.hostname)) {
+    throw new Error('baseUrl must use https://: credentials are not sent over http:// to another machine');
+  }
   if (url.search || url.hash) {
     throw new Error('baseUrl must not have a query string or a fragment');
   }
   return String(value).trim().replace(/\/+$/, '');
-}
-
-/** True when baseUrl sends credentials in clear text to a host other than this machine. */
-export function isInsecureBaseUrl(baseUrl: string): boolean {
-  const url = new URL(baseUrl);
-  return url.protocol === 'http:' && !LOOPBACK.test(url.hostname);
 }
 
 /** The secret options that were passed and will be ignored. */

@@ -572,15 +572,20 @@ test('a Bearer header, the base64 email:token and an ATATT token are masked in t
   assert.ok(body.includes('Bearer ***') && body.includes('header ***') && body.includes('key ***'), body);
 });
 
-test('an http:// baseUrl to another host is a warning; loopback is not', async (t) => {
+test('an http:// baseUrl to another host is refused and nothing is sent; loopback is allowed', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
-  assert.ok(!out.warn.some((l) => l.includes('http://')));
-  // 192.0.2.1 is a documentation address: the request times out, only the warning matters
-  const port = await freePort();
-  await runReporter(new Reporter({ baseUrl: `http://192.0.2.1:${port}`, requestTimeout: 200 }), [makeTest({ title: 'a @PROJ-1' })]);
-  assert.ok(out.warn.some((l) => l.includes('baseUrl uses http://')));
+  assert.ok(jira.requests.some((r) => r.path.endsWith('/comment')), 'loopback over http:// is used');
+  assert.throws(() => new Reporter({ baseUrl: 'http://192.0.2.1' }), /must use https:\/\//);
+
+  // Through JIRA_BASE_URL the run ends with a warning and no request leaves the machine.
+  const sent = jira.requests.length;
+  setEnv(t, { JIRA_BASE_URL: 'http://jira.example.com' });
+  const result = await runReporter(new Reporter({ failOnJiraError: true }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.ok(out.warn.some((l) => l.includes('invalid configuration') && l.includes('must use https://')), out.warn.join('\n'));
+  assert.equal(jira.requests.length, sent);
+  assert.deepEqual(result, { status: 'failed' });
 });
 
 test('a run where no test has results (--list) sends nothing', async (t) => {

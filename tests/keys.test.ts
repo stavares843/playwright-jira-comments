@@ -1,7 +1,7 @@
 import test = require('node:test');
 import assert = require('node:assert/strict');
 import { compileKeyMatchers, issueKeysForTest } from '../dist/keys';
-import { resolveConfig, checkBaseUrl, isInsecureBaseUrl } from '../dist/config';
+import { resolveConfig, checkBaseUrl } from '../dist/config';
 import { mask } from '../dist/mask';
 import { findTransition } from '../dist/jira-client';
 import { makeTest } from './helpers/fake-playwright';
@@ -127,11 +127,18 @@ test('checkBaseUrl rejects user info, other schemes and junk, and trims the slas
   assert.throws(() => checkBaseUrl('https://me@example.atlassian.net'), /user name or password/);
   assert.throws(() => checkBaseUrl('ftp://example.com'), /https:\/\//);
   assert.throws(() => checkBaseUrl('not a url secret'), (e) => e.message === 'baseUrl is not a valid URL');
-  assert.equal(isInsecureBaseUrl('http://jira.example.com'), true);
-  assert.equal(isInsecureBaseUrl('http://localhost:8080'), false);
-  assert.equal(isInsecureBaseUrl('https://jira.example.com'), false);
   assert.equal(mask('GET https://u:p@x.example/y', {}), 'GET https://***@x.example/y');
   assert.equal(mask('token abcd1234 here', { JIRA_PAT: 'abcd1234' }), 'token *** here');
+});
+
+test('checkBaseUrl refuses http:// to another machine and allows it to this one', () => {
+  for (const url of ['http://jira.example.com', 'http://192.0.2.1:8080', 'http://localhost.example.com', 'http://[::2]']) {
+    assert.throws(() => checkBaseUrl(url), /must use https:\/\//, url);
+  }
+  for (const url of ['http://localhost:8080', 'http://LOCALHOST', 'http://127.0.0.1:9', 'http://127.1.2.3', 'http://[::1]:8080', 'http://jira.localhost']) {
+    assert.equal(checkBaseUrl(url), url, url);
+  }
+  assert.equal(checkBaseUrl('https://jira.example.com'), 'https://jira.example.com');
 });
 
 test('an annotation description is a list of whole keys, or gives none', () => {

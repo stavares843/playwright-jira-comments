@@ -115,8 +115,11 @@ names the one that is missing.
 
 The Jira URL comes from the `baseUrl` option or `JIRA_BASE_URL`; the option wins.
 A URL with a user name or password in it (`https://me:token@...`) is rejected,
-and an `http://` URL to anything other than this machine prints a warning,
-because the credentials would cross the network unencrypted. Warnings name the
+and so is an `http://` URL to anything other than this machine, because the
+credentials would cross the network unencrypted. `http://` is accepted only for
+`localhost`, `*.localhost`, `127.x.x.x` and `[::1]`. A refused URL in the
+`baseUrl` option stops the run at startup; one in `JIRA_BASE_URL` is reported as
+a warning at the end of the run and nothing is sent. Warnings name the
 request path (`POST /rest/api/2/issue/PROJ-1/comment`), not the full URL, and
 credentials are masked in anything printed: the values of `JIRA_API_TOKEN` and
 `JIRA_PAT`, the base64 `JIRA_EMAIL:JIRA_API_TOKEN` pair, any `Bearer` or `Basic`
