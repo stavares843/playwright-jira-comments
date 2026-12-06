@@ -5,3 +5,4 @@ test-results/
 playwright-report/
 jira-dry-run/
 blob-report/
+dist/
