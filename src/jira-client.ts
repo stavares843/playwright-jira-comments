@@ -1,4 +1,4 @@
-import { redact } from './config';
+import { mask } from './mask';
 import { messageOf } from './errors';
 import type { Credentials } from './config';
 
@@ -155,7 +155,7 @@ export class JiraClient {
       } else {
         reason = fetchFailure(err);
       }
-      reason = redact(reason);
+      reason = mask(reason);
       if (byDeadline && controller.signal.aborted) this.stop('totalTimeout reached');
       else if (breaker) this.stop(`${method} ${path}: ${reason}`);
       throw new JiraError(`${method} ${path} failed: ${reason}`, { noAnswer: true });
@@ -172,8 +172,8 @@ export class JiraClient {
     if (!res.ok) {
       const errorBody = data && typeof data === 'object' ? data as { errorMessages?: unknown[]; errors?: Record<string, unknown> } : undefined;
       const detail = errorBody
-        ? [...(errorBody.errorMessages || []), ...Object.values(errorBody.errors || {})].join('; ')
-        : redact(String(text).slice(0, 300));
+        ? mask([...(errorBody.errorMessages || []), ...Object.values(errorBody.errors || {})].join('; '))
+        : mask(String(text).slice(0, 300));
       const message = `${method} ${path} returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`;
       return {
         error: new JiraError(message, { status: res.status }),

@@ -118,10 +118,13 @@ A URL with a user name or password in it (`https://me:token@...`) is rejected,
 and an `http://` URL to anything other than this machine prints a warning,
 because the credentials would cross the network unencrypted. Warnings name the
 request path (`POST /rest/api/2/issue/PROJ-1/comment`), not the full URL, and
-the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
-The same masking runs over each comment before it is posted (and over a dry
-run's `comment.txt`), along with any `user:password@` in a URL, since error
-messages and titles come from your tests and a test can print a secret.
+credentials are masked in anything printed: the values of `JIRA_API_TOKEN` and
+`JIRA_PAT`, the base64 `JIRA_EMAIL:JIRA_API_TOKEN` pair, any `Bearer` or `Basic`
+header value, any `user:password@` in a URL, and anything shaped like a GitHub,
+Linear or Atlassian token (`ghp_...`, `lin_api_...`, `ATATT...`). The same
+masking runs over each comment before it is posted (and over a dry run's
+`comment.txt`), since error messages and titles come from your tests and a test
+can print a secret.
 
 ### All options
 
@@ -451,6 +454,10 @@ The source is TypeScript in `src/`, compiled to `dist/` by `npm run build`.
 `npm test` builds the package, compiles the tests in `tests/` against the
 build, and runs them with `node --test`. The tests talk to a local mock Jira
 only, never to a real site.
+
+`src/mask.ts` is shared with
+[stale-skips](https://github.com/stavares843/stale-skips). Change it there
+first and copy it here as is, so the two tools mask the same things.
 
 ## License
 

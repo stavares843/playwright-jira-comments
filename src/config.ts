@@ -64,16 +64,6 @@ export function isInsecureBaseUrl(baseUrl: string): boolean {
   return url.protocol === 'http:' && !LOOPBACK.test(url.hostname);
 }
 
-/** Mask user info in URLs and the credential variables' values before a message is printed. */
-export function redact(message: unknown, env: Env = process.env): string {
-  let out = String(message).replace(/(\/\/)[^/\s@]+@/g, '$1***@');
-  for (const name of ['JIRA_API_TOKEN', 'JIRA_PAT']) {
-    const secret = env[name];
-    if (secret && secret.length >= 4) out = out.split(secret).join('***');
-  }
-  return out;
-}
-
 /** The secret options that were passed and will be ignored. */
 export function secretOptionsPassed(options: object = {}): string[] {
   return SECRET_OPTIONS.filter((k) => (options as Record<string, unknown>)[k] !== undefined);

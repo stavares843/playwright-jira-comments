@@ -3,7 +3,8 @@ import path = require('node:path');
 import crypto = require('node:crypto');
 import type { FullConfig, FullResult, Reporter, Suite } from '@playwright/test/reporter';
 
-import { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOptionsPassed, isInsecureBaseUrl, redact } from './config';
+import { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOptionsPassed, isInsecureBaseUrl } from './config';
+import { mask } from './mask';
 import { compileKeyMatchers, issueKeysForTest, authoredTitles } from './keys';
 import type { KeyedTest } from './keys';
 import { fitComment, stripAnsi, SHOT_REASONS } from './markup';
@@ -176,7 +177,7 @@ class JiraCommentsReporter implements Reporter {
     try {
       validateOptions(options);
     } catch (err: unknown) {
-      throw new Error(`[${NAME}] invalid option: ${redact(messageOf(err))}`);
+      throw new Error(`[${NAME}] invalid option: ${mask(messageOf(err))}`);
     }
     this.options = options;
     this.rootSuite = undefined;
@@ -202,12 +203,12 @@ class JiraCommentsReporter implements Reporter {
 
   /** @internal */
   private log(message: string): void {
-    console.log(`[${NAME}] ${redact(message)}`);
+    console.log(`[${NAME}] ${mask(message)}`);
   }
 
   /** @internal */
   private warn(message: string): void {
-    console.warn(`[${NAME}] WARNING: ${redact(message)}`);
+    console.warn(`[${NAME}] WARNING: ${mask(message)}`);
   }
 
   async onEnd(fullResult: FullResult): Promise<{ status?: FullResult['status'] } | undefined> {
@@ -525,7 +526,7 @@ class JiraCommentsReporter implements Reporter {
     }
 
     // A test can print a token or a URL with a password: mask them before they reach Jira.
-    await client.addComment(key, redact(this.finalText(config, prepared)));
+    await client.addComment(key, mask(this.finalText(config, prepared)));
     const done = [`${prepared.verdict}, comment posted`];
     if (prepared.omitted && prepared.omitted.count) done.push(`${prepared.omitted.count} rows left out to fit Jira's size limit`);
     if (prepared.uploads.length) done.push(`${uploaded}/${prepared.uploads.length} screenshots`);
@@ -648,7 +649,7 @@ class JiraCommentsReporter implements Reporter {
       }
     }
 
-    const comment = redact(this.finalText(config, prepared));
+    const comment = mask(this.finalText(config, prepared));
     await fs.promises.writeFile(path.join(dir, 'comment.txt'), `${comment}\n`);
     const wanted = this.wantedTransition(config, prepared);
     await fs.promises.writeFile(

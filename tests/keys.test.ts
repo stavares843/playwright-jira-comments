@@ -1,7 +1,8 @@
 import test = require('node:test');
 import assert = require('node:assert/strict');
 import { compileKeyMatchers, issueKeysForTest } from '../dist/keys';
-import { resolveConfig, checkBaseUrl, isInsecureBaseUrl, redact } from '../dist/config';
+import { resolveConfig, checkBaseUrl, isInsecureBaseUrl } from '../dist/config';
+import { mask } from '../dist/mask';
 import { findTransition } from '../dist/jira-client';
 import { makeTest } from './helpers/fake-playwright';
 import type { FakeTest } from './helpers/fake-playwright';
@@ -129,8 +130,8 @@ test('checkBaseUrl rejects user info, other schemes and junk, and trims the slas
   assert.equal(isInsecureBaseUrl('http://jira.example.com'), true);
   assert.equal(isInsecureBaseUrl('http://localhost:8080'), false);
   assert.equal(isInsecureBaseUrl('https://jira.example.com'), false);
-  assert.equal(redact('GET https://u:p@x.example/y', {}), 'GET https://***@x.example/y');
-  assert.equal(redact('token abcd1234 here', { JIRA_PAT: 'abcd1234' }), 'token *** here');
+  assert.equal(mask('GET https://u:p@x.example/y', {}), 'GET https://***@x.example/y');
+  assert.equal(mask('token abcd1234 here', { JIRA_PAT: 'abcd1234' }), 'token *** here');
 });
 
 test('an annotation description is a list of whole keys, or gives none', () => {
