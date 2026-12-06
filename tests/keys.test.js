@@ -84,3 +84,17 @@ test('findTransition matches by transition name, then target status, ignoring ca
   assert.equal(findTransition(list, 'in qa').id, '11');
   assert.equal(findTransition(list, 'Nope'), null);
 });
+
+test('checkBaseUrl rejects user info, other schemes and junk, and trims the slash', () => {
+  const { checkBaseUrl, isInsecureBaseUrl, redact } = require('../lib/config');
+  assert.equal(checkBaseUrl('https://example.atlassian.net/'), 'https://example.atlassian.net');
+  assert.throws(() => checkBaseUrl('https://me:secret@example.atlassian.net'), (e) => /user name or password/.test(e.message) && !e.message.includes('secret'));
+  assert.throws(() => checkBaseUrl('https://me@example.atlassian.net'), /user name or password/);
+  assert.throws(() => checkBaseUrl('ftp://example.com'), /https:\/\//);
+  assert.throws(() => checkBaseUrl('not a url secret'), (e) => e.message === 'baseUrl is not a valid URL');
+  assert.equal(isInsecureBaseUrl('http://jira.example.com'), true);
+  assert.equal(isInsecureBaseUrl('http://localhost:8080'), false);
+  assert.equal(isInsecureBaseUrl('https://jira.example.com'), false);
+  assert.equal(redact('GET https://u:p@x.example/y', {}), 'GET https://***@x.example/y');
+  assert.equal(redact('token abcd1234 here', { JIRA_PAT: 'abcd1234' }), 'token *** here');
+});

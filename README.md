@@ -112,6 +112,11 @@ Otherwise `JIRA_PAT` is sent as `Authorization: Bearer`. If only one of
 names the one that is missing.
 
 The Jira URL comes from the `baseUrl` option or `JIRA_BASE_URL`; the option wins.
+A URL with a user name or password in it (`https://me:token@...`) is rejected,
+and an `http://` URL to anything other than this machine prints a warning,
+because the credentials would cross the network unencrypted. Warnings name the
+request path (`POST /rest/api/2/issue/PROJ-1/comment`), not the full URL, and
+the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
 
 ### All options
 

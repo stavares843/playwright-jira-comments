@@ -64,6 +64,16 @@ function scenario() {
   ];
 }
 
+// Grab a free port, then close it, so nothing is listening there.
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
 async function withMock(t, options) {
   const jira = await startMockJira(options);
   t.after(() => jira.close());
@@ -259,13 +269,7 @@ test('Jira errors are warnings by default and fatal with failOnJiraError', async
 
 test('an unreachable Jira does not fail the run', async (t) => {
   const out = captureConsole(t);
-  // grab a free port, then close it, so nothing is listening there
-  const port = await new Promise((resolve) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = s.address().port;
-      s.close(() => resolve(p));
-    });
-  });
+  const port = await freePort();
   const reporter = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, requestTimeout: 2000 });
   assert.equal(await runReporter(reporter, scenario()), undefined);
   assert.ok(out.warn.some((l) => l.includes('WARNING') && l.includes('PROJ-123') && l.includes('failed')));
@@ -390,4 +394,36 @@ test('credential precedence: half a Basic pair falls back to JIRA_PAT, or names 
   await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
   assert.equal(jira.requests.length, before);
   assert.ok(out.warn.some((l) => l.includes('JIRA_EMAIL is set but JIRA_API_TOKEN is not')));
+});
+
+test('baseUrl with credentials in it is rejected without echoing them', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const withUser = jira.url.replace('http://', 'http://admin:hunter22@');
+  assert.equal(await runReporter(new Reporter({ baseUrl: withUser }), scenario()), undefined);
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.warn.some((l) => l.includes('baseUrl must not contain a user name or password')));
+  assert.ok(!out.warn.concat(out.log).some((l) => l.includes('hunter22') || l.includes('admin')));
+});
+
+test('network errors name the path, not the URL, and never print secrets', async (t) => {
+  const out = captureConsole(t);
+  setEnv(t, { JIRA_API_TOKEN: 'tok-SECRET-123' });
+  const port = await freePort();
+  await runReporter(new Reporter({ baseUrl: `http://127.0.0.1:${port}/jira`, requestTimeout: 2000 }), scenario());
+  const line = out.warn.find((l) => l.includes('/rest/api/2/issue/'));
+  assert.ok(line, 'a warning names the request path');
+  assert.ok(!line.includes(`127.0.0.1:${port}`), 'the host is not printed');
+  assert.ok(!out.warn.concat(out.log).some((l) => l.includes('tok-SECRET-123')));
+});
+
+test('an http:// baseUrl to another host is a warning; loopback is not', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.ok(!out.warn.some((l) => l.includes('http://')));
+  // 192.0.2.1 is a documentation address: the request times out, only the warning matters
+  const port = await freePort();
+  await runReporter(new Reporter({ baseUrl: `http://192.0.2.1:${port}`, requestTimeout: 200 }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.ok(out.warn.some((l) => l.includes('baseUrl uses http://')));
 });
