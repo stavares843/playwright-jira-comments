@@ -20,6 +20,30 @@ test('reads keys from a jira annotation, including several in one description', 
   assert.deepEqual(keys(makeTest({ title: 'x', annotations: [{ type: 'issue', description: 'PROJ-1' }] })), []);
 });
 
+test('an annotation accepts @KEY, [KEY], trailing punctuation, /browse/ links and more separators', () => {
+  const read = (description) => keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }));
+  assert.deepEqual(read('@PROJ-1'), ['PROJ-1']);
+  assert.deepEqual(read('[PROJ-1]'), ['PROJ-1']);
+  assert.deepEqual(read('PROJ-1.'), ['PROJ-1']);
+  assert.deepEqual(read('PROJ-1:'), ['PROJ-1']);
+  assert.deepEqual(read('PROJ-1; PROJ-2'), ['PROJ-1', 'PROJ-2']);
+  assert.deepEqual(read('PROJ-1|PROJ-2'), ['PROJ-1', 'PROJ-2']);
+  assert.deepEqual(read('PROJ-1 / PROJ-2'), ['PROJ-1', 'PROJ-2']);
+  assert.deepEqual(read('[PROJ-1], @PROJ-2.'), ['PROJ-1', 'PROJ-2']);
+  assert.deepEqual(read('https://example.atlassian.net/browse/PROJ-1'), ['PROJ-1']);
+  assert.deepEqual(read('https://example.atlassian.net/browse/PROJ-1?focusedId=3#c, PROJ-2'), ['PROJ-1', 'PROJ-2']);
+  assert.deepEqual(read('https://jira.example.com/jira/browse/PROJ-7/.'), ['PROJ-7']);
+});
+
+test('an annotation that is still prose links nothing', () => {
+  const read = (description) => keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }));
+  assert.deepEqual(read('see PROJ-1'), []);
+  assert.deepEqual(read('PROJ-1/PROJ-2'), [], 'a slash without spaces is not a separator');
+  assert.deepEqual(read('https://example.atlassian.net/issues/PROJ-1'), [], 'only /browse/ links are keys');
+  assert.deepEqual(read('https://example.atlassian.net/browse/see-this'), []);
+  assert.deepEqual(read('@'), []);
+});
+
 test('reads keys from annotations added at run time', () => {
   const t = makeTest({ title: 'x', results: [{ status: 'passed', annotations: [{ type: 'jira', description: 'PROJ-9' }] }] });
   assert.deepEqual(keys(t), ['PROJ-9']);
@@ -33,6 +57,15 @@ test('reads @KEY and [KEY] tokens from the title and describe blocks', () => {
   assert.deepEqual(keys(makeTest({ title: 'login @PROJ-3' })), ['PROJ-3']);
   assert.deepEqual(keys(makeTest({ title: '[PROJ-4] login' })), ['PROJ-4']);
   assert.deepEqual(keys(makeTest({ title: 'login', describes: ['[AB_C-12] auth'] })), ['AB_C-12']);
+});
+
+test('a bracket group in a title can list several keys', () => {
+  assert.deepEqual(keys(makeTest({ title: '[PROJ-1, PROJ-2] login' })), ['PROJ-1', 'PROJ-2']);
+  assert.deepEqual(keys(makeTest({ title: 'login [PROJ-1; PROJ-2 / PROJ-3]' })), ['PROJ-1', 'PROJ-2', 'PROJ-3']);
+  assert.deepEqual(keys(makeTest({ title: 'login [PROJ-1 | @PROJ-2] @PROJ-4' })), ['PROJ-1', 'PROJ-2', 'PROJ-4']);
+  // A bracket group with anything but keys in it links nothing.
+  assert.deepEqual(keys(makeTest({ title: '[see PROJ-1] login' })), []);
+  assert.deepEqual(keys(makeTest({ title: '[a] [PROJ-5]' })), ['PROJ-5']);
 });
 
 test('ignores bare keys in titles and keys in the file path', () => {

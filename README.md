@@ -166,13 +166,17 @@ test.describe('[PROJ-123] checkout', () => { /* every test in here */ });
 ```
 
 A bare `PROJ-123` in a title is not picked up; it needs the `@` or the square
-brackets. Annotations added at run time with `test.info().annotations.push()`
-count too.
+brackets. Square brackets can hold a list, read like an annotation:
+`'[PROJ-1, PROJ-2] checkout'`. Annotations added at run time with
+`test.info().annotations.push()` count too.
 
-An annotation's description must be a list of keys and nothing else, separated
-by commas or spaces. A description with any other word in it (`'see PROJ-1'`,
-`'checks the SHA-256'`) links nothing and prints a warning, because prose is
-full of things shaped like keys.
+An annotation's description must be a list of keys and nothing else. Keys are
+separated by commas, semicolons, pipes, spaces, or a slash with spaces around
+it (`'PROJ-1 / PROJ-2'`). A key may be written as `@PROJ-1` or `[PROJ-1]`, may
+end in `.`, `,`, `;` or `:`, or may be a link to the issue
+(`https://example.atlassian.net/browse/PROJ-1`). A description with any other
+word in it (`'see PROJ-1'`, `'checks the SHA-256'`) links nothing and prints a
+warning, because prose is full of things shaped like keys.
 
 The default `keyPattern` matches anything shaped like `ABC-123`, and a title
 such as `parses [ISO-8601] dates` contains one. Set `projects` to the projects
