@@ -16,5 +16,5 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install
       - run: npx playwright install --with-deps chromium
-      - run: npm run build
+      # npm test builds the package first.
       - run: npm test

@@ -38,7 +38,7 @@
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "build:tests": "node -e \"require('node:fs').rmSync('build-tests',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
     "test": "npm run build && npm run build:tests && node --test build-tests/*.test.js",
-    "prepublishOnly": "npm run build && npm test"
+    "prepublishOnly": "npm test"
   },
   "peerDependencies": {
     "@playwright/test": ">=1.42.0"
