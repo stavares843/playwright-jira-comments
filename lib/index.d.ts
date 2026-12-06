@@ -32,6 +32,12 @@ declare namespace JiraCommentsReporter {
     maxErrorLength?: number;
     /** Wiki markup above the summary line. Default 'h3. Playwright results'. */
     commentHeader?: string | ((info: { key: string; verdict: 'PASS' | 'FAIL'; counts: Counts }) => string);
+    /**
+     * In the merge-reports step: how many shard reports should be merged.
+     * When the count differs, issues are not transitioned or reassigned.
+     * Falls back to JIRA_EXPECTED_SHARDS.
+     */
+    expectedShards?: number;
     /** Link to the CI run. Detected on GitHub Actions. */
     runUrl?: string;
     /** Write comments to disk and call nothing. Falls back to JIRA_DRY_RUN. */

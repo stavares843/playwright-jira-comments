@@ -138,6 +138,7 @@ found after the tests.
 | `imageWidth` | none | Embed images at this width (`!file.png\|width=600!`) instead of as thumbnails. |
 | `maxErrorLength` | `3000` | Longer error messages are cut, with a note saying how much. |
 | `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. Cut to 2,000 characters at a line break. |
+| `expectedShards` | none (`JIRA_EXPECTED_SHARDS`) | In the merge-reports step, the number of shard reports that should be merged. When fewer (or more) were merged, issues are not transitioned or reassigned. See [A missing shard report](#a-missing-shard-report). |
 | `runUrl` | GitHub Actions run URL | A link to the CI run, shown in the comment. Detected on GitHub Actions. |
 | `dryRun` | `false` (`JIRA_DRY_RUN`) | Write the comments to disk and call nothing. |
 | `outputDir` | `'jira-dry-run'` | Where a dry run writes. Each issue's folder is emptied before it is written. |
@@ -322,6 +323,35 @@ npx playwright merge-reports --config merge.config.js ./all-blob-reports
 If the reporter does run inside a shard (`--shard=1/3`), it still posts its
 comments, but it never transitions or reassigns an issue there, and it prints a
 note saying so.
+
+### A missing shard report
+
+If one shard's blob report never reaches the merge step (the job was
+cancelled, the artifact upload failed), `merge-reports` merges the others
+without complaint, and the tests of the missing shard are simply absent: not
+"did not run", just not there. An issue whose tests all ran in the other
+shards would then be judged, and transitioned, on part of the evidence.
+
+Set `expectedShards` (or `JIRA_EXPECTED_SHARDS`) in the merge step to the
+number of shards:
+
+```js
+['playwright-jira-comments', { expectedShards: 3, transitions: { pass: 'Ready for Release', fail: 'To Do' } }]
+```
+
+The reporter counts the shard reports from what Playwright passes to every
+reporter: in a merged report, each shard's projects are kept as separate
+project objects, so each project name appears once per merged report. When
+the count is not `expectedShards`, the comments are still posted, with a note
+saying how many reports were merged, but no issue is transitioned or
+reassigned, and a warning says why. When the count cannot be told (a reporter
+API without project suites), it holds back too.
+
+Two limits: a project that a shard's command left out (`--project`) is not
+counted for that shard, and the count comes from Playwright's documented
+handling of merged projects rather than from a field that states it. As a
+second safeguard, have the CI job check the number of blob files before it
+merges, for example `test "$(ls all-blob-reports | wc -l)" -eq 3`.
 
 ## When Jira is down
 

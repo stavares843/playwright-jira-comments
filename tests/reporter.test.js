@@ -840,6 +840,46 @@ test('a shard comments but never transitions or reassigns, and says why', async 
   assert.ok(jira2.requests.some((r) => r.path.endsWith('/transitions')));
 });
 
+test('expectedShards holds back transitions when merge-reports merged fewer shard reports', async (t) => {
+  const out = captureConsole(t);
+  const options = { transitions: { pass: '31', fail: '41' }, assignOnFail: { accountId: 'x' }, expectedShards: 3 };
+  const jira = await withMock(t);
+  // Two shard reports, each with both projects: chromium twice, firefox twice.
+  await runReporter(new Reporter({ baseUrl: jira.url, ...options }), scenario(), { projectSuites: ['chromium', 'firefox', 'chromium', 'firefox'] });
+  assert.deepEqual(
+    jira.requests.filter((r) => !r.path.endsWith('/attachments')).map((r) => `${r.key} ${r.path.split('/').pop()}`),
+    ['PROJ-123 comment', 'PROJ-200 comment'],
+  );
+  assert.ok(out.warn.some((l) => l.includes('2 of 3 expected shard reports were merged') && l.includes('not transitioned')));
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(body.includes('2 of 3 expected shard reports were merged'));
+
+  // All three merged: transitions run.
+  const jira3 = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira3.url, ...options }), scenario(), { projectSuites: ['chromium', 'chromium', 'chromium'] });
+  assert.ok(jira3.requests.some((r) => r.path.endsWith('/transitions') && r.method === 'POST'));
+});
+
+test('expectedShards from JIRA_EXPECTED_SHARDS, and a merge whose report count cannot be told is held back', async (t) => {
+  const out = captureConsole(t);
+  setEnv(t, { JIRA_EXPECTED_SHARDS: '2' });
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: '41' } }), scenario(), { projectSuites: ['chromium', 'chromium'] });
+  assert.ok(jira.requests.some((r) => r.path.endsWith('/transitions') && r.method === 'POST'));
+
+  const jira2 = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira2.url, transitions: { fail: '41' } }), scenario());
+  assert.ok(!jira2.requests.some((r) => r.path.endsWith('/transitions')));
+  assert.ok(out.warn.some((l) => l.includes('how many shard reports were merged cannot be told')));
+
+  setEnv(t, { JIRA_EXPECTED_SHARDS: 'three' });
+  const jira3 = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira3.url }), scenario());
+  assert.equal(jira3.requests.length, 0);
+  assert.ok(out.warn.some((l) => l.includes('expectedShards must be a whole number')));
+  assert.throws(() => new Reporter({ expectedShards: 0 }), /expectedShards must be a whole number of 1 or more/);
+});
+
 test('a test that failed every retry shows the attempt count', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);

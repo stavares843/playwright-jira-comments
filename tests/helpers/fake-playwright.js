@@ -49,8 +49,11 @@ function makeTest({
 /**
  * Run a reporter over a list of fake tests the way Playwright would.
  */
-async function runReporter(reporter, tests, { duration = 5000, status, startTime, shard = null } = {}) {
+async function runReporter(reporter, tests, { duration = 5000, status, startTime, shard = null, projectSuites } = {}) {
   const suite = { allTests: () => tests };
+  // The root suite's project suites, by project name. A merged report has
+  // one per project per shard report.
+  if (projectSuites) suite.suites = projectSuites.map((name) => ({ title: name, project: () => ({ name }) }));
   reporter.onBegin({ rootDir: ROOT, shard }, suite);
   return reporter.onEnd({
     status: status || (tests.some((t) => t.outcome() === 'unexpected') ? 'failed' : 'passed'),
