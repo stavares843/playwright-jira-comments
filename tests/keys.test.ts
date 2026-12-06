@@ -1,18 +1,18 @@
-'use strict';
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { compileKeyMatchers, issueKeysForTest } from '../dist/keys';
+import { resolveConfig, checkBaseUrl, isInsecureBaseUrl, redact } from '../dist/config';
+import { findTransition } from '../dist/jira-client';
+import { makeTest } from './helpers/fake-playwright';
+import type { FakeTest } from './helpers/fake-playwright';
+import type { Options } from '../dist/types';
+import { isolateEnv } from './helpers/env';
 
-const test = require('node:test');
-const assert = require('node:assert/strict');
-
-const { compileKeyMatchers, issueKeysForTest } = require('../lib/keys');
-const { resolveConfig } = require('../lib/config');
-const { findTransition } = require('../lib/jira-client');
-const { makeTest } = require('./helpers/fake-playwright');
-const { isolateEnv } = require('./helpers/env');
 
 isolateEnv();
 
 const matchers = compileKeyMatchers();
-const keys = (t) => issueKeysForTest(t, t.results[0], { matchers });
+const keys = (t: FakeTest) => issueKeysForTest(t, t.results[0], { matchers });
 
 test('reads keys from a jira annotation, including several in one description', () => {
   assert.deepEqual(keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description: 'PROJ-1' }] })), ['PROJ-1']);
@@ -21,7 +21,7 @@ test('reads keys from a jira annotation, including several in one description', 
 });
 
 test('an annotation accepts @KEY, [KEY], trailing punctuation, /browse/ links and more separators', () => {
-  const read = (description) => keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }));
+  const read = (description: string) => keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }));
   assert.deepEqual(read('@PROJ-1'), ['PROJ-1']);
   assert.deepEqual(read('[PROJ-1]'), ['PROJ-1']);
   assert.deepEqual(read('PROJ-1.'), ['PROJ-1']);
@@ -36,7 +36,7 @@ test('an annotation accepts @KEY, [KEY], trailing punctuation, /browse/ links an
 });
 
 test('an annotation that is still prose links nothing', () => {
-  const read = (description) => keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }));
+  const read = (description: string) => keys(makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }));
   assert.deepEqual(read('see PROJ-1'), []);
   assert.deepEqual(read('PROJ-1/PROJ-2'), [], 'a slash without spaces is not a separator');
   assert.deepEqual(read('https://example.atlassian.net/issues/PROJ-1'), [], 'only /browse/ links are keys');
@@ -89,10 +89,11 @@ test('a custom key pattern and annotation type', () => {
 
 test('resolveConfig: options win over env, env over defaults', () => {
   const env = { JIRA_BASE_URL: 'https://env.example.atlassian.net', JIRA_EMAIL: 'e@example.com', JIRA_API_TOKEN: 't', JIRA_DRY_RUN: '1' };
-  const c = resolveConfig({ baseUrl: 'https://opt.example.atlassian.net', apiToken: 'from-option' }, env);
+  // A credential option, which the types refuse, is dropped at run time too.
+  const c = resolveConfig({ baseUrl: 'https://opt.example.atlassian.net', apiToken: 'from-option' } as Options, env);
   assert.equal(c.baseUrl, 'https://opt.example.atlassian.net');
-  assert.equal(c.apiToken, undefined, 'credentials are never part of the config');
-  assert.equal(c.email, undefined);
+  assert.equal((c as unknown as Record<string, unknown>).apiToken, undefined, 'credentials are never part of the config');
+  assert.equal((c as unknown as Record<string, unknown>).email, undefined);
   assert.equal(c.dryRun, true);
   assert.equal(c.partialIsFail, true);
   assert.equal(c.screenshots, 'all');
@@ -105,6 +106,7 @@ test('resolveConfig picks up the GitHub Actions run URL', () => {
 });
 
 test('resolveConfig rejects an unknown screenshots value', () => {
+  // @ts-expect-error not a screenshots mode
   assert.throws(() => resolveConfig({ screenshots: 'some' }, {}), /screenshots must be/);
 });
 
@@ -113,13 +115,12 @@ test('findTransition matches by transition name, then target status, ignoring ca
     { id: '11', name: 'Start QA', to: { name: 'In QA' } },
     { id: '31', name: 'Passed', to: { name: 'Done' } },
   ];
-  assert.equal(findTransition(list, 'passed').id, '31');
-  assert.equal(findTransition(list, 'in qa').id, '11');
+  assert.equal(findTransition(list, 'passed')!.id, '31');
+  assert.equal(findTransition(list, 'in qa')!.id, '11');
   assert.equal(findTransition(list, 'Nope'), null);
 });
 
 test('checkBaseUrl rejects user info, other schemes and junk, and trims the slash', () => {
-  const { checkBaseUrl, isInsecureBaseUrl, redact } = require('../lib/config');
   assert.equal(checkBaseUrl('https://example.atlassian.net/'), 'https://example.atlassian.net');
   assert.throws(() => checkBaseUrl('https://me:secret@example.atlassian.net'), (e) => /user name or password/.test(e.message) && !e.message.includes('secret'));
   assert.throws(() => checkBaseUrl('https://me@example.atlassian.net'), /user name or password/);
@@ -133,8 +134,8 @@ test('checkBaseUrl rejects user info, other schemes and junk, and trims the slas
 });
 
 test('an annotation description is a list of whole keys, or gives none', () => {
-  const ignored = [];
-  const k = (description) => {
+  const ignored: string[] = [];
+  const k = (description: string) => {
     const t = makeTest({ title: 'x', annotations: [{ type: 'jira', description }] });
     return issueKeysForTest(t, t.results[0], { matchers, onIgnoredAnnotation: (d) => ignored.push(d) });
   };

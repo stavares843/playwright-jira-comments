@@ -1,23 +1,9 @@
-'use strict';
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { buildComment, fitComment, cutMarkup, COMMENT_BUDGET, escapeText, codeBlockText, formatDuration, summaryLine, imageMacro, capHeader, MAX_HEADER, SHOT_REASONS } from '../dist/markup';
+import type { CommentReport, CommentTest } from '../dist/markup';
+import { isolateEnv } from './helpers/env';
 
-const test = require('node:test');
-const assert = require('node:assert/strict');
-
-const {
-  buildComment,
-  fitComment,
-  cutMarkup,
-  COMMENT_BUDGET,
-  escapeText,
-  codeBlockText,
-  formatDuration,
-  summaryLine,
-  imageMacro,
-  capHeader,
-  MAX_HEADER,
-  SHOT_REASONS,
-} = require('../lib/markup');
-const { isolateEnv } = require('./helpers/env');
 
 isolateEnv();
 
@@ -105,7 +91,7 @@ test('imageMacro uses thumbnail by default and width when given', () => {
   assert.equal(imageMacro('a.png', 600), '!a.png|width=600!');
 });
 
-const report = {
+const report: CommentReport = {
   verdict: 'FAIL',
   counts: { total: 3, passed: 1, failed: 1, skipped: 1, flaky: 0 },
   run: { startTime: new Date('2026-01-15T10:00:00.123Z'), duration: 12_400, url: 'https://ci.example.com/runs/42' },
@@ -170,8 +156,8 @@ test('buildComment labels flaky, timed out and expected failures', () => {
   assert.ok(out.includes('|c|(x) timed out|10ms|'));
 });
 
-function bigReport(n, { errorLength = 3000, passing = 0 } = {}) {
-  const tests = [];
+function bigReport(n: number, { errorLength = 3000, passing = 0 } = {}): CommentReport & { tests: CommentTest[] } {
+  const tests: CommentTest[] = [];
   for (let i = 0; i < passing; i++) {
     tests.push({ title: `passes ${i}`, status: 'passed', category: 'passed', duration: 5, errors: [], screenshots: [{ filename: `p-${i}.png` }] });
   }
@@ -323,7 +309,7 @@ test('the final render after failed uploads keeps every row the first render kep
   assert.ok(first.omitted.count > 0, 'the first render had to drop rows');
   const after = { ...r, tests: first.tests, omitted: first.omitted };
   for (const t of after.tests) {
-    for (const shot of t.screenshots) {
+    for (const shot of t.screenshots!) {
       shot.filename = undefined;
       shot.reason = SHOT_REASONS.unreachable;
     }
@@ -335,6 +321,6 @@ test('the final render after failed uploads keeps every row the first render kep
 
   // Without the reserve, the same failures would not fit next to the same rows.
   const plain = fitComment(r, {}, 12_000);
-  const plainAfter = { ...r, tests: plain.tests.map((t) => ({ ...t, screenshots: t.screenshots.map((x) => ({ name: x.name, reason: SHOT_REASONS.unreachable })) })), omitted: plain.omitted };
+  const plainAfter = { ...r, tests: plain.tests.map((t) => ({ ...t, screenshots: t.screenshots!.map((x) => ({ name: x.name, reason: SHOT_REASONS.unreachable })) })), omitted: plain.omitted };
   assert.ok(buildComment(plainAfter).length > 12_000);
 });

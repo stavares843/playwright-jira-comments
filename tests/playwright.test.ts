@@ -1,25 +1,22 @@
-'use strict';
-
-// Runs real Playwright (chromium) on tests/playwright/checkout.pw.js with this
+// Runs real Playwright (chromium) on tests/playwright/checkout.pw.ts with this
 // reporter, against the local mock Jira.
 
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
-
-const { startMockJira, parseMultipart } = require('./helpers/mock-jira');
-const { isolateEnv } = require('./helpers/env');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import fs = require('node:fs');
+import os = require('node:os');
+import path = require('node:path');
+import { spawn } from 'node:child_process';
+import { startMockJira, parseMultipart } from './helpers/mock-jira';
+import { isolateEnv } from './helpers/env';
 
 isolateEnv();
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function runPlaywright(env, args = []) {
+function runPlaywright(env: Record<string, string>, args: string[] = []): Promise<{ code: number | null; output: string }> {
   const cli = require.resolve('@playwright/test/cli');
-  const config = path.join(__dirname, 'playwright', 'playwright.config.js');
+  const config = path.join(__dirname, '..', 'tests', 'playwright', 'playwright.config.ts');
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, 'test', '-c', config, ...args], {
       env: { ...process.env, ...env },
@@ -33,7 +30,7 @@ function runPlaywright(env, args = []) {
   });
 }
 
-async function setup(t) {
+async function setup(t: test.TestContext) {
   const jira = await startMockJira();
   t.after(() => jira.close());
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-jira-comments-run-'));
@@ -59,14 +56,14 @@ test('real Playwright run posts comments, screenshots and transitions to the moc
   assert.equal(uploads.length, 2);
   const files = uploads.map((r) => {
     assert.equal(r.headers['x-atlassian-token'], 'no-check');
-    const [part] = parseMultipart(r.headers['content-type'], r.body);
+    const [part] = parseMultipart(r.headers['content-type'] as string, r.body);
     assert.equal(part.headers['content-type'], 'image/png');
     assert.deepEqual(part.data.subarray(0, 8), PNG_SIGNATURE);
     return part.filename;
   });
 
-  const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'));
-  const body = JSON.parse(comment.body.toString('utf8')).body;
+  const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!;
+  const body = JSON.parse(comment!.body.toString('utf8')).body;
   assert.match(body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
   assert.match(body, /\|checkout › shows the total\|\(\/\) passed\|[\d.]+m?s\|/);
   assert.match(body, /\|checkout › applies a \\\{discount\\\} code \\\[PROJ\\-123\\\]\|\(x\) failed\|/);
@@ -101,7 +98,7 @@ test('real Playwright --max-failures: an issue whose tests did not run gets noth
   assert.equal(jira.requests.filter((r) => r.key === 'PROJ-200').length, 0);
 
   // Both PROJ-123 tests ran before the run stopped, so its evidence is complete.
-  const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'));
+  const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!;
   assert.match(JSON.parse(comment.body.toString()).body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
   const posted = jira.requests.filter((r) => r.key === 'PROJ-123' && r.method === 'POST' && r.path.endsWith('/transitions'));
   assert.deepEqual(posted.map((r) => JSON.parse(r.body.toString())), [{ transition: { id: '41' } }]);

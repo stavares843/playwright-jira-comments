@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+import { test, expect } from '@playwright/test';
 
 test.describe('checkout', () => {
   test('shows the total', { annotation: { type: 'jira', description: 'PROJ-123' } }, async ({ page }, testInfo) => {

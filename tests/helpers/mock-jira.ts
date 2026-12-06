@@ -1,77 +1,87 @@
-'use strict';
+import http = require('node:http');
+import net = require('node:net');
 
-const http = require('node:http');
-const net = require('node:net');
+export interface MockRecord {
+  method: string | undefined;
+  path: string;
+  query: string;
+  key: string | undefined;
+  headers: Record<string, string>;
+  body: Buffer;
+  at: number;
+}
+
+export interface MockTransition {
+  id: string;
+  name: string;
+  to?: { name: string };
+}
+
+type Route = 'issue' | 'attachments' | 'comment' | 'transitionsGet' | 'transitionsPost' | 'assignee' | 'attachmentDelete';
 
 /**
- * A local stand-in for the Jira REST API v2. It records every request and
- * answers the handful of endpoints the reporter calls. Nothing leaves the
- * machine.
- *
- * options.transitions: the workflow's transitions; GET .../transitions returns
- *   the ones that do not lead to the issue's current status, and a POST
- *   moves the issue to the transition's target status
- * options.listAll: list every transition, also those into the current status
- *   (a global transition)
- * options.status: the status every issue starts in (default 'In QA')
- * options.fail: { [routeName]: statusCode } to make a route return an error
- *   routeName is one of issue, attachments, comment, transitionsGet, transitionsPost, assignee,
- *   attachmentDelete
- * options.script: { [routeName]: [{ status, headers }] } answers given, in
- *   order, to the first calls of that route before it behaves normally (for
- *   429 and 5xx answers with a Retry-After header)
- * options.delay: milliseconds to wait before every answer that is not scripted
- * options.hang: [routeName] routes that never answer (the request is kept
- *   open until the server closes)
- * options.attachments: { [key]: [{ id, filename }] } attachments the issues
- *   already have; uploads are added and DELETE /attachment/{id} removes them
+ * A local Jira REST v2 stand-in that records every request. fail and script give a route
+ * error answers; hang keeps routes from answering. Nothing leaves the machine.
  */
-async function startMockJira(options = {}) {
-  const requests = [];
-  const transitions = options.transitions || [
+export interface MockOptions {
+  transitions?: MockTransition[];
+  /** List every transition, also those into the current status (a global transition). */
+  listAll?: boolean;
+  status?: string;
+  fail?: Partial<Record<Route, number>>;
+  /** Answers given, in order, to a route's first calls before it behaves normally. */
+  script?: Partial<Record<Route, { status: number; headers?: Record<string, string> }[]>>;
+  delay?: number;
+  hang?: Route[];
+  attachments?: Record<string, { id: string; filename?: string }[]>;
+}
+
+export async function startMockJira(options: MockOptions = {}) {
+  const requests: MockRecord[] = [];
+  const transitions: MockTransition[] = options.transitions || [
     { id: '11', name: 'Start QA', to: { name: 'In QA' } },
     { id: '31', name: 'Passed QA', to: { name: 'Ready for Release' } },
     { id: '41', name: 'Back to dev', to: { name: 'To Do' } },
   ];
-  const fail = options.fail || {};
-  const script = Object.fromEntries(Object.entries(options.script || {}).map(([k, v]) => [k, [...v]]));
+  const fail: Partial<Record<string, number>> = options.fail || {};
+  const script: Partial<Record<string, { status: number; headers?: Record<string, string> }[]>> = Object.fromEntries(Object.entries(options.script || {}).map(([k, v]) => [k, [...v]]));
   const attachments = new Map(Object.entries(options.attachments || {}).map(([k, v]) => [k, [...v]]));
-  const attachmentsOf = (key) => {
+  const attachmentsOf = (key: string) => {
     if (!attachments.has(key)) attachments.set(key, []);
-    return attachments.get(key);
+    return attachments.get(key)!;
   };
-  const statuses = new Map();
-  const statusOf = (key) => statuses.get(key) || options.status || 'In QA';
+  const statuses = new Map<string, string>();
+  const statusOf = (key: string) => statuses.get(key) || options.status || 'In QA';
   let nextId = 10000;
 
   const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       const body = Buffer.concat(chunks);
-      const url = new URL(req.url, 'http://localhost');
+      const url = new URL(req.url as string, 'http://localhost');
       const m = url.pathname.match(/^\/rest\/api\/2\/issue\/([^/]+)(?:\/(attachments|comment|transitions|assignee))?$/);
       const del = req.method === 'DELETE' && url.pathname.match(/^\/rest\/api\/2\/attachment\/([^/]+)$/);
-      const record = {
+      const record: MockRecord = {
         method: req.method,
         path: url.pathname,
         query: url.search,
         key: m ? decodeURIComponent(m[1]) : undefined,
-        headers: req.headers,
+        headers: req.headers as Record<string, string>,
         body,
         at: Date.now(),
       };
       requests.push(record);
 
-      const answer = (status, data) => {
+      const answer = (status: number, data?: unknown) => {
         res.writeHead(status, data === undefined ? {} : { 'Content-Type': 'application/json' });
         res.end(data === undefined ? undefined : JSON.stringify(data));
       };
-      const send = (status, data) => (options.delay ? setTimeout(answer, options.delay, status, data) : answer(status, data));
+      const send = (status: number, data?: unknown) => (options.delay ? setTimeout(answer, options.delay, status, data) : answer(status, data));
 
       if (del) {
         if (script.attachmentDelete && script.attachmentDelete.length) {
-          const next = script.attachmentDelete.shift();
+          const next = script.attachmentDelete.shift()!;
           res.writeHead(next.status, next.headers || {});
           return res.end();
         }
@@ -89,12 +99,12 @@ async function startMockJira(options = {}) {
       if (!m) return send(404, { errorMessages: ['not found'] });
       const key = decodeURIComponent(m[1]);
       const route = m[2] === 'transitions' ? (req.method === 'GET' ? 'transitionsGet' : 'transitionsPost') : (m[2] || 'issue');
-      if (script[route] && script[route].length) {
-        const next = script[route].shift();
+      if (script[route] && script[route]!.length) {
+        const next = script[route]!.shift()!;
         res.writeHead(next.status, { 'Content-Type': 'application/json', ...(next.headers || {}) });
         return res.end(JSON.stringify({ errorMessages: [`mock ${route} answer ${next.status}`] }));
       }
-      if ((options.hang || []).includes(route)) return undefined;
+      if ((options.hang || []).includes(route as Route)) return undefined;
       if (fail[route]) return send(fail[route], { errorMessages: [`mock ${route} failure`] });
 
       switch (route) {
@@ -127,26 +137,35 @@ async function startMockJira(options = {}) {
     });
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
   return {
     url: `http://127.0.0.1:${port}`,
     requests,
     statuses,
     attachments,
-    close: () => new Promise((resolve) => {
+    close: () => new Promise<void>((resolve) => {
       server.close(resolve);
       server.closeAllConnections();
     }),
   };
 }
 
+export type Mock = Awaited<ReturnType<typeof startMockJira>>;
+
 /** Split a multipart/form-data body into its parts. */
-function parseMultipart(contentType, body) {
+export interface Part {
+  headers: Record<string, string>;
+  name: string | undefined;
+  filename: string | undefined;
+  data: Buffer;
+}
+
+export function parseMultipart(contentType: string, body: Buffer): Part[] {
   const boundary = (contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/) || []).slice(1).find(Boolean);
   if (!boundary) throw new Error(`no boundary in ${contentType}`);
   const delimiter = Buffer.from(`--${boundary}`);
-  const parts = [];
+  const parts: Part[] = [];
   let start = body.indexOf(delimiter);
   while (start !== -1) {
     const next = body.indexOf(delimiter, start + delimiter.length);
@@ -154,7 +173,7 @@ function parseMultipart(contentType, body) {
     const chunk = body.subarray(start + delimiter.length + 2, next - 2); // skip CRLF after delimiter and before next
     const headerEnd = chunk.indexOf('\r\n\r\n');
     const rawHeaders = chunk.subarray(0, headerEnd).toString('utf8');
-    const headers = {};
+    const headers: Record<string, string> = {};
     for (const line of rawHeaders.split('\r\n')) {
       const i = line.indexOf(':');
       headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
@@ -171,12 +190,9 @@ function parseMultipart(contentType, body) {
   return parts;
 }
 
-/**
- * A server that accepts connections and reads requests but never answers:
- * what a hung Jira or a proxy black hole looks like to a client.
- */
-async function startHangingServer() {
-  const sockets = new Set();
+/** A server that reads requests and never answers: a hung Jira or a proxy black hole. */
+export async function startHangingServer() {
+  const sockets = new Set<net.Socket>();
   let connections = 0;
   const server = net.createServer((socket) => {
     connections++;
@@ -185,16 +201,15 @@ async function startHangingServer() {
     socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
   return {
     url: `http://127.0.0.1:${port}`,
     get connections() { return connections; },
-    close: () => new Promise((resolve) => {
+    close: () => new Promise<void>((resolve) => {
       for (const s of sockets) s.destroy();
       server.close(resolve);
     }),
   };
 }
 
-module.exports = { startMockJira, startHangingServer, parseMultipart };

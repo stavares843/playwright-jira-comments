@@ -1,14 +1,11 @@
-'use strict';
+import test = require('node:test');
 
-const test = require('node:test');
-
-// Variables the reporter reads. A developer's shell or a CI job can have any of
-// them set, so every test file starts from a clean slate.
+// A developer's shell or a CI job can set any of these, so every test file starts clean.
 const READ_BY_REPORTER = /^(JIRA_|CI$|GITHUB_(SERVER_URL|REPOSITORY|RUN_ID)$)/;
 
 /** Unset the given variables and return a function that puts them back. */
-function clearEnv(names) {
-  const saved = new Map();
+export function clearEnv(names: string[]): () => void {
+  const saved = new Map<string, string | undefined>();
   for (const name of names) {
     saved.set(name, process.env[name]);
     delete process.env[name];
@@ -22,8 +19,8 @@ function clearEnv(names) {
 }
 
 /** Set variables for one test, restored when it ends. undefined unsets. */
-function setEnv(t, values) {
-  const saved = new Map();
+export function setEnv(t: test.TestContext, values: Record<string, string | undefined>): void {
+  const saved = new Map<string, string | undefined>();
   for (const [name, value] of Object.entries(values)) {
     saved.set(name, process.env[name]);
     if (value === undefined) delete process.env[name];
@@ -37,16 +34,12 @@ function setEnv(t, values) {
   });
 }
 
-/**
- * Register a top-level before hook that clears every variable the reporter
- * reads, and an after hook that restores them. Call once at the top of a file.
- */
-function isolateEnv() {
-  let restore;
+/** Clear every variable the reporter reads for the whole file, and restore them after. */
+export function isolateEnv(): void {
+  let restore: (() => void) | undefined;
   test.before(() => {
     restore = clearEnv(Object.keys(process.env).filter((k) => READ_BY_REPORTER.test(k)));
   });
   test.after(() => restore && restore());
 }
 
-module.exports = { isolateEnv, setEnv, clearEnv };
