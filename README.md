@@ -91,16 +91,27 @@ module.exports = defineConfig({
 
 ### Credentials
 
-| | Option | Environment variable |
-| --- | --- | --- |
-| Jira URL | `baseUrl` | `JIRA_BASE_URL` |
-| Cloud: account email | `email` | `JIRA_EMAIL` |
-| Cloud: [API token](https://id.atlassian.com/manage-profile/security/api-tokens) | `apiToken` | `JIRA_API_TOKEN` |
-| Server / Data Center: personal access token | `personalAccessToken` | `JIRA_PAT` |
+| | Environment variable |
+| --- | --- |
+| Cloud: account email | `JIRA_EMAIL` |
+| Cloud: [API token](https://id.atlassian.com/manage-profile/security/api-tokens) | `JIRA_API_TOKEN` |
+| Server / Data Center: personal access token | `JIRA_PAT` |
 
-Email plus API token is sent as Basic auth. A personal access token is sent as
-`Authorization: Bearer`. Options in the config win over environment variables.
-Keep tokens in environment variables or CI secrets, not in the config file.
+Credentials are read from the environment only. There are no `email`,
+`apiToken` or `personalAccessToken` options: Playwright copies every reporter's
+options into the config it hands to other reporters, and the JSON reporter and
+the blob reports used by `merge-reports` write that config to disk, so a token
+passed as an option ends up in report files that are often uploaded as CI
+artifacts. If one of those options is still passed, the reporter prints a
+warning and ignores it.
+
+When `JIRA_EMAIL` and `JIRA_API_TOKEN` are both set they are sent as Basic auth,
+and `JIRA_PAT` is not used (the reporter prints a note if it is also set).
+Otherwise `JIRA_PAT` is sent as `Authorization: Bearer`. If only one of
+`JIRA_EMAIL` and `JIRA_API_TOKEN` is set and there is no `JIRA_PAT`, the warning
+names the one that is missing.
+
+The Jira URL comes from the `baseUrl` option or `JIRA_BASE_URL`; the option wins.
 
 ### All options
 

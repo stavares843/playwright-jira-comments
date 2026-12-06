@@ -14,7 +14,17 @@ const { isolateEnv, setEnv } = require('./helpers/env');
 
 isolateEnv();
 
-const AUTH = { email: 'qa@example.com', apiToken: 'secret-token' };
+// Credentials come only from the environment. Every test gets these unless it
+// overrides them with setEnv().
+test.beforeEach(() => {
+  process.env.JIRA_EMAIL = 'qa@example.com';
+  process.env.JIRA_API_TOKEN = 'secret-token';
+});
+test.afterEach(() => {
+  delete process.env.JIRA_EMAIL;
+  delete process.env.JIRA_API_TOKEN;
+  delete process.env.JIRA_PAT;
+});
 
 // Keep reporter output out of the test log, and let tests read it.
 function captureConsole(t) {
@@ -63,7 +73,7 @@ async function withMock(t, options) {
 test('uploads screenshots as multipart with the no-check header and Basic auth', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
 
   const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
   assert.equal(uploads.length, 2, 'two images; the zip trace is not uploaded');
@@ -88,7 +98,7 @@ test('uploads screenshots as multipart with the no-check header and Basic auth',
 test('posts one comment per issue, after the uploads, embedding the uploaded files', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
 
   const comments = jira.requests.filter((r) => r.path.endsWith('/comment'));
   assert.deepEqual(comments.map((r) => r.key).sort(), ['PROJ-123', 'PROJ-200']);
@@ -119,8 +129,8 @@ test('posts one comment per issue, after the uploads, embedding the uploaded fil
 test('re-runs use new filenames, so attachments never collide', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
   const names = jira.requests
     .filter((r) => r.path.endsWith('/attachments'))
     .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
@@ -136,13 +146,13 @@ test('a skipped test makes the issue FAIL by default, and not with partialIsFail
   ];
 
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { pass: '31', fail: '41' } }), tests());
+  await runReporter(new Reporter({ baseUrl: jira.url, transitions: { pass: '31', fail: '41' } }), tests());
   let body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
   assert.match(body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 0 failed, 1 skipped/);
   assert.deepEqual(JSON.parse(jira.requests.at(-1).body.toString()), { transition: { id: '41' } });
 
   const jira2 = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira2.url, ...AUTH, partialIsFail: false, transitions: { pass: '31', fail: '41' } }), tests());
+  await runReporter(new Reporter({ baseUrl: jira2.url, partialIsFail: false, transitions: { pass: '31', fail: '41' } }), tests());
   body = JSON.parse(jira2.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
   assert.match(body, /\*PASS\*/);
   assert.deepEqual(JSON.parse(jira2.requests.at(-1).body.toString()), { transition: { id: '31' } });
@@ -151,7 +161,7 @@ test('a skipped test makes the issue FAIL by default, and not with partialIsFail
 test('a test retried into a pass counts as passed and is marked flaky', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), [
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
     makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'boom' }] }, { status: 'passed' }] }),
   ]);
   const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
@@ -163,7 +173,7 @@ test('transitions by name: looks up the id, then posts it', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
   await runReporter(
-    new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { pass: 'Passed QA', fail: 'to do' } }),
+    new Reporter({ baseUrl: jira.url, transitions: { pass: 'Passed QA', fail: 'to do' } }),
     scenario(),
   );
   const forIssue = (key) => jira.requests.filter((r) => r.key === key && r.path.endsWith('/transitions'));
@@ -179,7 +189,7 @@ test('transitions by name: looks up the id, then posts it', async (t) => {
 test('transitions by id skip the lookup', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { fail: 41 } }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: 41 } }), scenario());
   const tr = jira.requests.filter((r) => r.path.endsWith('/transitions'));
   assert.deepEqual(tr.map((r) => `${r.method} ${r.key}`), ['POST PROJ-123'], 'no transition for the passing issue, none configured');
 });
@@ -187,7 +197,7 @@ test('transitions by id skip the lookup', async (t) => {
 test('an unknown transition name is a warning that lists what is available', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);
-  const result = await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { fail: 'Rejected' } }), scenario());
+  const result = await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: 'Rejected' } }), scenario());
   assert.equal(result, undefined);
   assert.ok(out.warn.some((l) => l.includes('no transition named "Rejected"') && l.includes('"Back to dev" (41)')));
   assert.equal(jira.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/transitions')).length, 0);
@@ -196,7 +206,7 @@ test('an unknown transition name is a warning that lists what is available', asy
 test('reassigns a failing issue when assignOnFail is set', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, assignOnFail: { accountId: 'abc-123' } }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url, assignOnFail: { accountId: 'abc-123' } }), scenario());
   const assigns = jira.requests.filter((r) => r.path.endsWith('/assignee'));
   assert.deepEqual(assigns.map((r) => [r.method, r.key]), [['PUT', 'PROJ-123']]);
   assert.deepEqual(JSON.parse(assigns[0].body.toString()), { accountId: 'abc-123' });
@@ -205,7 +215,8 @@ test('reassigns a failing issue when assignOnFail is set', async (t) => {
 test('a personal access token is sent as a Bearer header', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, personalAccessToken: 'pat-xyz' }), [makeTest({ title: 'a @PROJ-1' })]);
+  setEnv(t, { JIRA_EMAIL: undefined, JIRA_API_TOKEN: undefined, JIRA_PAT: 'pat-xyz' });
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
   assert.equal(jira.requests[0].headers.authorization, 'Bearer pat-xyz');
 });
 
@@ -214,7 +225,6 @@ test('imageWidth, commentHeader as a function, and screenshots: failed', async (
   const jira = await withMock(t);
   await runReporter(new Reporter({
     baseUrl: jira.url,
-    ...AUTH,
     imageWidth: 640,
     screenshots: 'failed',
     commentHeader: ({ key, verdict }) => `h2. Nightly run for ${key}: ${verdict}`,
@@ -229,7 +239,7 @@ test('imageWidth, commentHeader as a function, and screenshots: failed', async (
 test('a failed upload still posts the comment, with a note in place of the image', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t, { fail: { attachments: 500 } });
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
   const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')).body.toString()).body;
   assert.ok(!body.includes('|thumbnail!'));
   assert.ok(body.includes('_Screenshot "screenshot" could not be uploaded._'));
@@ -239,10 +249,10 @@ test('a failed upload still posts the comment, with a note in place of the image
 test('Jira errors are warnings by default and fatal with failOnJiraError', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t, { fail: { comment: 403 } });
-  assert.equal(await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario()), undefined);
+  assert.equal(await runReporter(new Reporter({ baseUrl: jira.url }), scenario()), undefined);
   assert.ok(out.warn.some((l) => l.includes('PROJ-123') && l.includes('HTTP 403') && l.includes('mock comment failure')));
   assert.deepEqual(
-    await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, failOnJiraError: true }), scenario()),
+    await runReporter(new Reporter({ baseUrl: jira.url, failOnJiraError: true }), scenario()),
     { status: 'failed' },
   );
 });
@@ -256,16 +266,17 @@ test('an unreachable Jira does not fail the run', async (t) => {
       s.close(() => resolve(p));
     });
   });
-  const reporter = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, ...AUTH, requestTimeout: 2000 });
+  const reporter = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, requestTimeout: 2000 });
   assert.equal(await runReporter(reporter, scenario()), undefined);
   assert.ok(out.warn.some((l) => l.includes('WARNING') && l.includes('PROJ-123') && l.includes('failed')));
 
-  const fatal = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, ...AUTH, failOnJiraError: true });
+  const fatal = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, failOnJiraError: true });
   assert.deepEqual(await runReporter(fatal, scenario()), { status: 'failed' });
 });
 
 test('missing baseUrl or credentials is a warning, not a crash', async (t) => {
   const out = captureConsole(t);
+  setEnv(t, { JIRA_EMAIL: undefined, JIRA_API_TOKEN: undefined });
 
   assert.equal(await runReporter(new Reporter({}), scenario()), undefined);
   assert.equal(await runReporter(new Reporter({ baseUrl: 'https://example.atlassian.net' }), scenario()), undefined);
@@ -276,12 +287,12 @@ test('missing baseUrl or credentials is a warning, not a crash', async (t) => {
 test('onlyOnCI sends nothing outside CI', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, onlyOnCI: true }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url, onlyOnCI: true }), scenario());
   assert.equal(jira.requests.length, 0);
   assert.ok(out.log.some((l) => l.includes('onlyOnCI')));
 
   setEnv(t, { CI: 'true' });
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, onlyOnCI: true }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url, onlyOnCI: true }), scenario());
   assert.ok(jira.requests.length > 0);
 });
 
@@ -293,7 +304,6 @@ test('dry run writes the comment and attachment list and calls nothing', async (
 
   await runReporter(new Reporter({
     baseUrl: jira.url,
-    ...AUTH,
     dryRun: true,
     outputDir: dir,
     transitions: { pass: 'Passed QA', fail: 'To Do' },
@@ -327,7 +337,7 @@ test('screenshots attached by path are read from disk', async (t) => {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'test-failed-1.png');
   fs.writeFileSync(file, PNG);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), [
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
     makeTest({ title: 'a @PROJ-1', results: [{ status: 'passed', attachments: [{ name: 'screenshot', contentType: 'image/png', path: file }] }] }),
   ]);
   const up = jira.requests.find((r) => r.path.endsWith('/attachments'));
@@ -337,7 +347,47 @@ test('screenshots attached by path are read from disk', async (t) => {
 test('nothing is sent when no test is linked to an issue', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);
-  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), [makeTest({ title: 'plain test' })]);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'plain test' })]);
   assert.equal(jira.requests.length, 0);
   assert.ok(out.log.some((l) => l.includes('no tests are linked')));
+});
+
+test('credential options are ignored with a warning; only the environment is used', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  setEnv(t, { JIRA_EMAIL: undefined, JIRA_API_TOKEN: undefined });
+  const result = await runReporter(
+    new Reporter({ baseUrl: jira.url, email: 'opt@example.com', apiToken: 'OPTION-SECRET', personalAccessToken: 'OPTION-PAT' }),
+    scenario(),
+  );
+  assert.equal(result, undefined);
+  assert.equal(jira.requests.length, 0, 'the option credentials are not used');
+  const warning = out.warn.find((l) => l.includes('passed as reporter options'));
+  assert.ok(warning, 'warns about the options');
+  assert.match(warning, /email, apiToken, personalAccessToken/);
+  assert.ok(!out.warn.concat(out.log).some((l) => l.includes('OPTION-SECRET') || l.includes('OPTION-PAT')), 'never prints the values');
+  assert.ok(out.warn.some((l) => l.includes('no Jira credentials')));
+});
+
+test('credential precedence: email and token beat JIRA_PAT, with a note', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  setEnv(t, { JIRA_PAT: 'pat-xyz' });
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.equal(jira.requests[0].headers.authorization, `Basic ${Buffer.from('qa@example.com:secret-token').toString('base64')}`);
+  assert.ok(out.log.some((l) => l.includes('JIRA_PAT is not used')));
+});
+
+test('credential precedence: half a Basic pair falls back to JIRA_PAT, or names what is missing', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  setEnv(t, { JIRA_API_TOKEN: undefined, JIRA_PAT: 'pat-xyz' });
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.equal(jira.requests[0].headers.authorization, 'Bearer pat-xyz');
+
+  setEnv(t, { JIRA_PAT: undefined });
+  const before = jira.requests.length;
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.equal(jira.requests.length, before);
+  assert.ok(out.warn.some((l) => l.includes('JIRA_EMAIL is set but JIRA_API_TOKEN is not')));
 });

@@ -56,9 +56,10 @@ test('a custom key pattern and annotation type', () => {
 
 test('resolveConfig: options win over env, env over defaults', () => {
   const env = { JIRA_BASE_URL: 'https://env.example.atlassian.net', JIRA_EMAIL: 'e@example.com', JIRA_API_TOKEN: 't', JIRA_DRY_RUN: '1' };
-  const c = resolveConfig({ baseUrl: 'https://opt.example.atlassian.net' }, env);
+  const c = resolveConfig({ baseUrl: 'https://opt.example.atlassian.net', apiToken: 'from-option' }, env);
   assert.equal(c.baseUrl, 'https://opt.example.atlassian.net');
-  assert.equal(c.email, 'e@example.com');
+  assert.equal(c.apiToken, undefined, 'credentials are never part of the config');
+  assert.equal(c.email, undefined);
   assert.equal(c.dryRun, true);
   assert.equal(c.partialIsFail, true);
   assert.equal(c.screenshots, 'all');
