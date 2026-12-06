@@ -247,8 +247,13 @@ In a dry run, `attachments.json` lists the prefixes that would be deleted.
 Uploads go to `POST /rest/api/2/issue/{key}/attachments` as multipart form data
 with `X-Atlassian-Token: no-check`. If Jira refuses an upload with a 4xx (a file
 over the size limit, for example), the comment is still posted, with a line
-saying which screenshot is missing. A network error or a 5xx stops all Jira
-calls instead; see [When Jira is down](#when-jira-is-down).
+saying which screenshot is missing. The same goes for an upload that still
+fails with a 429 or 5xx after the [retries](#retries), or that gets no answer:
+an upload can fail for reasons of its own (its size, a proxy limit on request
+bodies), so it never stops the other Jira calls. After an upload that got no
+answer at all, the issue's other screenshots are not tried, the comment says
+"(Jira did not answer)" for each of them, and the comment itself finds out
+whether Jira is down; see [When Jira is down](#when-jira-is-down).
 
 ## Transitions
 
@@ -323,8 +328,8 @@ or network error, and the run keeps the result your tests earned.
 A 4xx answer is about one call (a wrong issue key, a missing permission), so
 the other issues are still reported. A network error, a request that gets no
 answer within `requestTimeout`, or a 429 or 5xx answer that is still there
-after the [retries](#retries) means Jira itself is in trouble, so the reporter
-stops there: no further calls are made, and one warning lists the issues that
+after the [retries](#retries), on any call other than a screenshot upload,
+means Jira itself is in trouble, so the reporter stops there: no further calls are made, and one warning lists the issues that
 were not reported. `totalTimeout` (two minutes by
 default) caps the time spent on Jira for the whole run, so a Jira that accepts
 connections but never answers cannot hold up the end of a CI job.

@@ -628,24 +628,29 @@ test('a Jira that accepts connections but never answers is given up on after tot
   assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
 });
 
-test('a request timeout opens the circuit breaker, so one hung call is the only wait', { timeout: 20_000 }, async (t) => {
+test('a request timeout opens the circuit breaker, so a hung Jira costs one wait per issue at most', { timeout: 20_000 }, async (t) => {
   const out = captureConsole(t);
   const hung = await startHangingServer();
   t.after(() => hung.close());
   const started = Date.now();
   await runReporter(new Reporter({ baseUrl: hung.url, requestTimeout: 300 }), scenario());
-  assert.ok(Date.now() - started < 5000);
-  assert.equal(hung.connections, 1);
-  assert.ok(out.warn.some((l) => l.includes('no answer within requestTimeout (300ms)')));
+  // The first upload times out without opening the breaker, the issue's other
+  // screenshot is skipped, and the comment's timeout opens it: two waits.
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1500, `onEnd returned after ${elapsed}ms`);
+  const timeouts = out.warn.filter((l) => l.includes('no answer within requestTimeout (300ms)'));
+  assert.equal(timeouts.length, 3, 'the upload, the comment, and the stop notice');
+  assert.ok(timeouts[0].includes('/attachments') && timeouts[1].includes('/comment'));
+  assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
 });
 
 test('a 5xx that outlasts the retries opens the circuit breaker; later issues are not contacted', async (t) => {
   const out = captureConsole(t);
-  const jira = await withMock(t, { fail: { attachments: 503 } });
+  const jira = await withMock(t, { fail: { comment: 503 } });
   await runReporter(new Reporter({ baseUrl: jira.url, retryBaseDelay: 10 }), scenario());
   assert.deepEqual(
     jira.requests.map((r) => `${r.key} ${r.path.split('/').pop()}`),
-    ['PROJ-123 attachments', 'PROJ-123 attachments', 'PROJ-123 attachments'],
+    ['PROJ-123 attachments', 'PROJ-123 attachments', 'PROJ-123 comment', 'PROJ-123 comment', 'PROJ-123 comment'],
     'three attempts by default, then nothing more',
   );
   assert.ok(out.warn.some((l) => l.includes('HTTP 503') && l.includes('gave up after 3 attempts')));
@@ -654,9 +659,34 @@ test('a 5xx that outlasts the retries opens the circuit breaker; later issues ar
 
 test('maxAttempts: 1 turns retries off', async (t) => {
   captureConsole(t);
-  const jira = await withMock(t, { fail: { attachments: 503 } });
+  const jira = await withMock(t, { fail: { comment: 503 } });
   await runReporter(new Reporter({ baseUrl: jira.url, maxAttempts: 1 }), scenario());
-  assert.equal(jira.requests.length, 1);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/comment')).length, 1);
+});
+
+test('uploads that fail with a 5xx never open the circuit breaker: the comments are still posted', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { fail: { attachments: 503 } });
+  await runReporter(new Reporter({ baseUrl: jira.url, retryBaseDelay: 10 }), scenario());
+  const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
+  assert.equal(uploads.length, 6, 'both screenshots get their three attempts');
+  const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'));
+  assert.ok(comment, 'the comment is posted');
+  const body = JSON.parse(comment.body.toString()).body;
+  assert.ok(body.includes('_Screenshot "screenshot" could not be uploaded._'));
+  assert.ok(jira.requests.some((r) => r.key === 'PROJ-200' && r.path.endsWith('/comment')), 'later issues are reported');
+  assert.ok(!out.warn.some((l) => l.includes('Jira calls stopped')));
+});
+
+test('an upload that gets no answer skips the issue\'s other screenshots, and the comment says why', { timeout: 20_000 }, async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { hang: ['attachments'] });
+  await runReporter(new Reporter({ baseUrl: jira.url, requestTimeout: 300 }), scenario());
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/attachments')).length, 1);
+  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')).body.toString()).body;
+  assert.equal(body.split('could not be uploaded (Jira did not answer)').length - 1, 2);
+  assert.ok(jira.requests.some((r) => r.key === 'PROJ-200' && r.path.endsWith('/comment')));
+  assert.ok(out.warn.some((l) => l.includes('no answer within requestTimeout (300ms)')));
 });
 
 test('a 429 with Retry-After in seconds is waited for, then the call goes through', async (t) => {

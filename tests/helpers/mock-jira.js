@@ -20,6 +20,8 @@ const net = require('node:net');
  * options.script: { [routeName]: [{ status, headers }] } answers given, in
  *   order, to the first calls of that route before it behaves normally (for
  *   429 and 5xx answers with a Retry-After header)
+ * options.hang: [routeName] routes that never answer (the request is kept
+ *   open until the server closes)
  * options.attachments: { [key]: [{ id, filename }] } attachments the issues
  *   already have; uploads are added and DELETE /attachment/{id} removes them
  */
@@ -90,6 +92,7 @@ async function startMockJira(options = {}) {
         res.writeHead(next.status, { 'Content-Type': 'application/json', ...(next.headers || {}) });
         return res.end(JSON.stringify({ errorMessages: [`mock ${route} answer ${next.status}`] }));
       }
+      if ((options.hang || []).includes(route)) return undefined;
       if (fail[route]) return send(fail[route], { errorMessages: [`mock ${route} failure`] });
 
       switch (route) {
@@ -129,7 +132,10 @@ async function startMockJira(options = {}) {
     requests,
     statuses,
     attachments,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    }),
   };
 }
 
