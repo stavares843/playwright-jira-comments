@@ -67,7 +67,8 @@ uploaded and embedded inline, not linked to a separate report.
 npm install --save-dev playwright-jira-comments
 ```
 
-Node 20 or newer, `@playwright/test` 1.42 or newer (the first version with test tags). TypeScript types for the options are included.
+Node 20 or newer, `@playwright/test` 1.42 or newer (the first version with test
+tags). TypeScript types for the options are included.
 
 ## Configure
 
@@ -130,7 +131,7 @@ found after the tests.
 | `projects` | none | An allow-list of project keys, such as `['PROJ', 'OPS']`. Keys of any other project are ignored. Recommended. |
 | `annotationType` | `'jira'` | The annotation type that carries issue keys. |
 | `partialIsFail` | `true` | A skipped test makes its issue FAIL. Set `false` to ignore skipped tests. |
-| `transitions` | none | `{ pass, fail }`, each a transition id (`'31'`) or a name (`'Ready for Release'`). |
+| `transitions` | none | `{ pass, fail }`, each a transition id (`'31'`), a transition name or the name of the target status (`'Ready for Release'`). |
 | `assignOnFail` | none | Reassign a failing issue: `{ accountId }` on Cloud, `{ name }` on Server/Data Center. |
 | `screenshots` | `'all'` | `'all'`, `'failed'` (only from failing tests) or `'none'`. |
 | `imageWidth` | none | Embed images at this width (`!file.png\|width=600!`) instead of as thumbnails. |
@@ -179,8 +180,8 @@ your tests really link to, and everything else is ignored:
 
 ## PASS and FAIL
 
-An issue is **FAIL** if any of its tests failed, timed out or was skipped, or if
-none of them passed. Partial results are a FAIL: three passes and one skip is
+An issue is **FAIL** if any of its tests that ran failed, timed out or was
+skipped, or if none of them passed. Partial results are a FAIL: three passes and one skip is
 not a pass. Set `partialIsFail: false` to judge on passes and failures only.
 
 Playwright's own outcome decides each test, so a test that fails and then
@@ -210,8 +211,9 @@ never decide the verdict and never cause a transition:
 
 When the run ends with status `interrupted` (Ctrl+C, a signal) or `timedout`
 (the global `timeout` was hit), each issue still gets its comment, so the
-results that were gathered are not lost, but the comment starts with a line
-saying the run stopped early, and nothing is transitioned or reassigned.
+results that were gathered are not lost. The comment has a line under the
+summary saying the run stopped early, and nothing is transitioned or
+reassigned.
 
 ## Screenshots
 
@@ -226,8 +228,10 @@ next to the old ones instead of replacing them, and every comment keeps showing
 its own images.
 
 Uploads go to `POST /rest/api/2/issue/{key}/attachments` as multipart form data
-with `X-Atlassian-Token: no-check`. If an upload fails, the comment is still
-posted, with a line saying which screenshot is missing.
+with `X-Atlassian-Token: no-check`. If Jira refuses an upload with a 4xx (a file
+over the size limit, for example), the comment is still posted, with a line
+saying which screenshot is missing. A network error or a 5xx stops all Jira
+calls instead; see [When Jira is down](#when-jira-is-down).
 
 ## Transitions
 
@@ -263,7 +267,7 @@ JIRA_DRY_RUN=1 npx playwright test
 For each issue, `jira-dry-run/<KEY>/` gets `comment.txt` (the exact markup that
 would be posted), `attachments.json` (verdict, counts, each attachment with its
 upload filename, source and size, the transition and the reassignment that
-would happen) and a copy of each screenshot under its upload name. Nothing is
+would be attempted, and `heldBack`, the reasons they would be skipped) and a copy of each screenshot under its upload name. Nothing is
 sent anywhere, and no credentials are needed.
 
 ## Sharding
@@ -316,7 +320,8 @@ marked failed when anything sent to Jira fails.
   with a meaning in markup (`| { } [ ] * _ + ^ ~ ? ! # -`) get a backslash, a
   backslash becomes `&#92;`, and emoticon shortcuts such as `(y)`, `(i)`, `(/)`
   and `:)` are broken with an HTML entity so they do not turn into icons. Error
-  messages go inside `{code}` blocks unescaped. These rules were checked
+  messages go inside `{code}` blocks unescaped, except that a `{code` or
+  `{noformat` inside them gets a zero-width space so it cannot close the block. These rules were checked
   against Atlassian's wiki markup documentation; they have not been verified
   on a live Jira site, so report anything that renders oddly.
 - Comments use the REST API v2 and wiki markup. Jira Cloud still accepts v2,
@@ -335,7 +340,7 @@ marked failed when anything sent to Jira fails.
 - When the same Playwright run uses several projects (browsers), each project's
   test is its own row, prefixed with the project name.
 - Images larger than your Jira site's attachment limit are rejected by Jira and
-  reported as a warning.
+  reported as a warning; the comment says which screenshot is missing.
 
 ## License
 
