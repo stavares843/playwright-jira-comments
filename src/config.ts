@@ -1,8 +1,7 @@
-'use strict';
+import { DEFAULT_KEY_PATTERN, compileKeyMatchers } from './keys';
+import type { Config, Env, Options } from './types';
 
-const { DEFAULT_KEY_PATTERN } = require('./keys');
-
-const DEFAULTS = {
+export const DEFAULTS: Record<string, unknown> = {
   baseUrl: undefined,
   keyPattern: DEFAULT_KEY_PATTERN,
   projects: undefined,
@@ -29,18 +28,16 @@ const DEFAULTS = {
   commentInShards: true,
 };
 
-// Playwright copies reporter options into other reporters' output (the JSON
-// report and blob reports keep the whole config), so a secret passed as an
-// option ends up in files that get uploaded as CI artifacts. Credentials are
-// read from the environment only.
-const SECRET_OPTIONS = ['email', 'apiToken', 'personalAccessToken'];
+// Playwright copies reporter options into the JSON and blob reports that CI uploads,
+// so credentials are read from the environment only.
+export const SECRET_OPTIONS = ['email', 'apiToken', 'personalAccessToken'];
 
-function envFlag(value) {
+export function envFlag(value: string | undefined): boolean | undefined {
   if (value === undefined || value === '') return undefined;
   return !/^(0|false|no|off)$/i.test(value);
 }
 
-function githubRunUrl(env) {
+function githubRunUrl(env: Env): string | undefined {
   if (env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID) {
     return `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
   }
@@ -49,12 +46,9 @@ function githubRunUrl(env) {
 
 const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 
-/**
- * Validate baseUrl and return it without a trailing slash. Error messages
- * never repeat the value, because a malformed value may still hold a secret.
- */
-function checkBaseUrl(value) {
-  let url;
+/** baseUrl without a trailing slash. Messages never repeat the value: it may hold a secret. */
+export function checkBaseUrl(value: unknown): string {
+  let url: URL;
   try {
     url = new URL(String(value));
   } catch {
@@ -73,16 +67,13 @@ function checkBaseUrl(value) {
 }
 
 /** True when baseUrl sends credentials in clear text to a host other than this machine. */
-function isInsecureBaseUrl(baseUrl) {
+export function isInsecureBaseUrl(baseUrl: string): boolean {
   const url = new URL(baseUrl);
   return url.protocol === 'http:' && !LOOPBACK.test(url.hostname);
 }
 
-/**
- * Remove anything that looks like a credential from a message before it is
- * printed: user info in URLs, and the values of the credential variables.
- */
-function redact(message, env = process.env) {
+/** Mask user info in URLs and the credential variables' values before a message is printed. */
+export function redact(message: unknown, env: Env = process.env): string {
   let out = String(message).replace(/(\/\/)[^/\s@]+@/g, '$1***@');
   for (const name of ['JIRA_API_TOKEN', 'JIRA_PAT']) {
     const secret = env[name];
@@ -92,22 +83,18 @@ function redact(message, env = process.env) {
 }
 
 /** The secret options that were passed and will be ignored. */
-function secretOptionsPassed(options = {}) {
-  return SECRET_OPTIONS.filter((k) => options[k] !== undefined);
+export function secretOptionsPassed(options: object = {}): string[] {
+  return SECRET_OPTIONS.filter((k) => (options as Record<string, unknown>)[k] !== undefined);
 }
 
-/**
- * Pick the credentials from the environment.
- *
- * JIRA_EMAIL plus JIRA_API_TOKEN (Basic auth) wins when both are set.
- * Otherwise JIRA_PAT (Bearer). Returns { credentials, notes } where notes are
- * messages worth printing, or { error } when nothing usable is set.
- */
-function resolveCredentials(env) {
+export type Credentials = { type: 'basic'; email: string; apiToken: string } | { type: 'bearer'; token: string };
+
+/** JIRA_EMAIL with JIRA_API_TOKEN wins over JIRA_PAT; notes are worth printing. */
+export function resolveCredentials(env: Env): { credentials?: Credentials; notes: string[]; error?: string } {
   const email = env.JIRA_EMAIL || undefined;
   const apiToken = env.JIRA_API_TOKEN || undefined;
   const pat = env.JIRA_PAT || undefined;
-  const notes = [];
+  const notes: string[] = [];
   if (email && apiToken) {
     if (pat) notes.push('JIRA_EMAIL and JIRA_API_TOKEN are set, so JIRA_PAT is not used.');
     return { credentials: { type: 'basic', email, apiToken }, notes };
@@ -123,7 +110,8 @@ function resolveCredentials(env) {
 }
 
 /** Throw on the first option with a value of the wrong kind. Undefined values are skipped. */
-function checkValues(o) {
+function checkValues(options: object): void {
+  const o = options as Record<string, any>;
   if (o.screenshots !== undefined && !['all', 'failed', 'none'].includes(o.screenshots)) {
     throw new Error(`screenshots must be 'all', 'failed' or 'none', got ${JSON.stringify(o.screenshots)}`);
   }
@@ -151,25 +139,16 @@ function checkValues(o) {
   }
 }
 
-/**
- * Check the options that do not depend on the environment, so that a typo in
- * playwright.config stops the run at startup instead of being found at the end.
- * Throws on the first problem.
- */
-function validateOptions(options = {}) {
-  const { compileKeyMatchers } = require('./keys');
+/** Check what does not depend on the environment, so a config typo stops the run at startup. */
+export function validateOptions(options: Options = {}): void {
   checkValues(options);
   compileKeyMatchers(options.keyPattern, { projects: options.projects });
   if (options.baseUrl !== undefined) checkBaseUrl(options.baseUrl);
 }
 
-/**
- * Merge reporter options over environment variables over defaults. Options
- * passed in playwright.config win, except credentials, which come only from
- * the environment.
- */
-function resolveConfig(options = {}, env = process.env) {
-  const fromEnv = {
+/** Options over environment over defaults; credentials come only from the environment. */
+export function resolveConfig(options: Options = {}, env: Env = process.env): Config {
+  const fromEnv: Record<string, unknown> = {
     baseUrl: env.JIRA_BASE_URL,
     dryRun: envFlag(env.JIRA_DRY_RUN),
     runUrl: githubRunUrl(env),
@@ -178,8 +157,8 @@ function resolveConfig(options = {}, env = process.env) {
       : Number(env.JIRA_EXPECTED_SHARDS),
   };
 
-  const config = { ...DEFAULTS };
-  for (const source of [fromEnv, options]) {
+  const config: Record<string, any> = { ...DEFAULTS };
+  for (const source of [fromEnv, options as Record<string, unknown>]) {
     for (const [k, v] of Object.entries(source)) {
       if (v !== undefined && !SECRET_OPTIONS.includes(k)) config[k] = v;
     }
@@ -191,7 +170,5 @@ function resolveConfig(options = {}, env = process.env) {
     if (config[k] === undefined) throw new Error(`${k} must be set, got undefined`);
   }
   checkValues(config);
-  return config;
+  return config as Config;
 }
-
-module.exports = { validateOptions, checkBaseUrl, isInsecureBaseUrl, redact, resolveConfig, resolveCredentials, secretOptionsPassed, DEFAULTS, SECRET_OPTIONS, envFlag };

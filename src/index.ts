@@ -1,17 +1,87 @@
-'use strict';
+import fs = require('node:fs');
+import path = require('node:path');
+import crypto = require('node:crypto');
+import type { FullConfig, FullResult, Reporter, Suite } from '@playwright/test/reporter';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
+import { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOptionsPassed, isInsecureBaseUrl, redact } from './config';
+import { compileKeyMatchers, issueKeysForTest, authoredTitles } from './keys';
+import type { KeyedTest } from './keys';
+import { fitComment, stripAnsi, SHOT_REASONS } from './markup';
+import type { CommentTest, Omitted, Screenshot } from './markup';
+import { JiraClient, findTransition, sameName } from './jira-client';
+import type * as T from './types';
 
-const { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOptionsPassed, isInsecureBaseUrl, redact } = require('./config');
-const { compileKeyMatchers, issueKeysForTest, authoredTitles } = require('./keys');
-const { fitComment, stripAnsi, SHOT_REASONS } = require('./markup');
-const { JiraClient, findTransition, sameName } = require('./jira-client');
+interface PwAttachment {
+  name: string;
+  contentType: string;
+  path?: string;
+  body?: Uint8Array;
+}
+
+interface PwResult {
+  status: string;
+  duration: number;
+  annotations?: { type: string; description?: string }[];
+  attachments?: PwAttachment[];
+  errors?: PwError[];
+  error?: PwError;
+}
+
+interface PwError {
+  message?: string;
+  stack?: string;
+  value?: string;
+}
+
+/** The parts of a Playwright TestCase this reporter reads. */
+interface PwTest extends KeyedTest {
+  id?: string;
+  results?: PwResult[];
+  outcome?: () => string;
+  expectedStatus?: string;
+  location?: { file: string; line: number; column: number };
+}
+
+interface PwSuite {
+  allTests(): PwTest[];
+  suites?: { title: string; project?: () => { name: string } | undefined }[];
+}
+
+type Category = 'passed' | 'failed' | 'skipped' | 'notRun';
+
+interface Classified {
+  category: Category;
+  status: string;
+  retries: number;
+  flaky: boolean;
+  interrupted: boolean;
+  expectedFailure?: boolean;
+  result: PwResult | undefined;
+}
+
+type Entry = Classified & { test: PwTest };
+
+interface Upload extends Screenshot {
+  name: string;
+  filename: string | undefined;
+}
+
+interface Prepared {
+  key: string;
+  verdict: T.Verdict;
+  counts: T.Counts;
+  tests: CommentTest[];
+  run: { startTime: Date | number | string; duration: number | undefined; url: string | undefined };
+  uploads: Upload[];
+  notes: string[];
+  holdBack: string[];
+  prefixes: string[];
+  omitted?: Omitted;
+}
 
 const NAME = 'playwright-jira-comments';
 
-const EXTENSIONS = {
+const EXTENSIONS: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -20,7 +90,7 @@ const EXTENSIONS = {
   'image/svg+xml': 'svg',
 };
 
-function slugify(text, max = 40) {
+function slugify(text: unknown, max = 40): string {
   const slug = String(text)
     .normalize('NFKD')
     .replace(/[^A-Za-z0-9]+/g, '-')
@@ -31,32 +101,21 @@ function slugify(text, max = 40) {
   return slug || 'screenshot';
 }
 
-/**
- * The start of the filename of every screenshot this reporter uploads for a
- * test: "pwjc-" and a hash of the project, file and titles, which stay the
- * same from run to run. attachments: 'replace' deletes the attachments that
- * start with it.
- */
-function attachmentPrefix(test) {
+/** A filename prefix stable across runs, from the title path, so attachments: 'replace' can find old uploads. */
+function attachmentPrefix(test: PwTest): string {
   const id = typeof test.titlePath === 'function' ? test.titlePath().join('\u001f') : String(test.id || test.title);
   return `pwjc-${crypto.createHash('sha256').update(id).digest('hex').slice(0, 10)}-`;
 }
 
-function newRunId() {
+function newRunId(): string {
   return `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 }
 
 /**
- * Sort a finished test into passed / failed / skipped / notRun, using
- * Playwright's own outcome so that retries (flaky) and test.fail() (expected
- * failure) count the way Playwright counts them.
- *
- * An interrupted attempt is not evidence of anything, so it is set aside: a
- * test whose only attempts were interrupted, or that has no attempts at all
- * (--list, --max-failures, a shard that did not get it), is "notRun". A test
- * that failed and was then interrupted on retry is judged on the failure.
+ * Sort a test by Playwright's own outcome, so flaky and test.fail() count as Playwright counts them.
+ * An interrupted attempt is no evidence, so a test with no other attempt is notRun.
  */
-function classify(test) {
+function classify(test: PwTest): Classified {
   const all = test.results || [];
   const completed = all.filter((r) => r.status !== 'interrupted');
   const interrupted = completed.length < all.length;
@@ -75,7 +134,7 @@ function classify(test) {
   const outcome = typeof test.outcome === 'function' ? test.outcome() : undefined;
   const status = last.status;
   const retries = completed.length - 1;
-  let category;
+  let category: Category;
   if (outcome === 'skipped' || (!outcome && status === 'skipped')) category = 'skipped';
   else if (outcome === 'expected' || outcome === 'flaky' || (!outcome && status === 'passed')) category = 'passed';
   else category = 'failed';
@@ -91,16 +150,24 @@ function classify(test) {
   };
 }
 
-const STOPPED_EARLY = {
+const STOPPED_EARLY: Record<string, string> = {
   interrupted: 'the run was interrupted before it finished',
   timedout: 'the run hit its global timeout before it finished',
 };
 
-class JiraCommentsReporter {
-  constructor(options = {}) {
+class JiraCommentsReporter implements Reporter {
+  declare options: T.Options;
+  declare rootSuite: PwSuite | undefined;
+  declare playwrightConfig: FullConfig | undefined;
+  declare startTime: Date;
+
+  declare static default: typeof JiraCommentsReporter;
+  declare static JiraCommentsReporter: typeof JiraCommentsReporter;
+
+  constructor(options: T.Options = {}) {
     try {
       validateOptions(options);
-    } catch (err) {
+    } catch (err: any) {
       throw new Error(`[${NAME}] invalid option: ${redact(err.message)}`);
     }
     this.options = options;
@@ -115,29 +182,29 @@ class JiraCommentsReporter {
     }
   }
 
-  printsToStdio() {
+  printsToStdio(): boolean {
     return false;
   }
 
-  onBegin(config, suite) {
+  onBegin(config: FullConfig, suite: Suite): void {
     this.playwrightConfig = config;
     this.rootSuite = suite;
     this.startTime = new Date();
   }
 
-  log(message) {
+  log(message: string): void {
     console.log(`[${NAME}] ${redact(message)}`);
   }
 
-  warn(message) {
+  warn(message: string): void {
     console.warn(`[${NAME}] WARNING: ${redact(message)}`);
   }
 
-  async onEnd(fullResult) {
-    let config;
+  async onEnd(fullResult: FullResult): Promise<{ status?: FullResult['status'] } | undefined> {
+    let config: T.Config;
     try {
       config = resolveConfig(this.options);
-    } catch (err) {
+    } catch (err: any) {
       this.warn(`invalid configuration: ${err.message}`);
       return this.options.failOnJiraError ? { status: 'failed' } : undefined;
     }
@@ -147,10 +214,10 @@ class JiraCommentsReporter {
       return undefined;
     }
 
-    const problems = [];
+    const problems: string[] = [];
     try {
       await this.report(config, fullResult, problems);
-    } catch (err) {
+    } catch (err: any) {
       problems.push(err.message);
       this.warn(`could not report to Jira: ${err.message}`);
     }
@@ -163,18 +230,18 @@ class JiraCommentsReporter {
   }
 
   /** Group finished tests by issue key. Exposed for tests. */
-  collect(config) {
+  collect(config: T.Config): Map<string, Entry[]> {
     const matchers = compileKeyMatchers(config.keyPattern, { projects: config.projects });
-    const issues = new Map();
-    const ignored = new Set();
-    const onIgnoredAnnotation = (description) => ignored.add(String(description));
+    const issues = new Map<string, Entry[]>();
+    const ignored = new Set<string>();
+    const onIgnoredAnnotation = (description: string): unknown => ignored.add(String(description));
     const tests = this.rootSuite ? this.rootSuite.allTests() : [];
     for (const test of tests) {
       const c = classify(test);
       const keys = issueKeysForTest(test, c.result, { matchers, annotationType: config.annotationType, onIgnoredAnnotation });
       for (const key of keys) {
         if (!issues.has(key)) issues.set(key, []);
-        issues.get(key).push({ test, ...c });
+        issues.get(key)!.push({ test, ...c });
       }
     }
     for (const description of ignored) {
@@ -184,7 +251,7 @@ class JiraCommentsReporter {
     return issues;
   }
 
-  async report(config, fullResult, problems) {
+  async report(config: T.Config, fullResult: FullResult, problems: string[]): Promise<void> {
     const tests = this.rootSuite ? this.rootSuite.allTests() : [];
     if (!tests.some((t) => (t.results || []).length)) {
       this.log('no test ran (for example with --list, or a shard with no tests); nothing is sent to Jira.');
@@ -213,7 +280,7 @@ class JiraCommentsReporter {
       return;
     }
 
-    let client;
+    let client: JiraClient | undefined;
     if (!config.dryRun) {
       if (!config.baseUrl) {
         const msg = 'no Jira baseUrl (set the baseUrl option or JIRA_BASE_URL); results were not sent.';
@@ -232,8 +299,8 @@ class JiraCommentsReporter {
         return;
       }
       try {
-        client = new JiraClient({ ...config, credentials, deadline: Date.now() + config.totalTimeout });
-      } catch (err) {
+        client = new JiraClient({ ...config, baseUrl: config.baseUrl, credentials, deadline: Date.now() + config.totalTimeout });
+      } catch (err: any) {
         problems.push(err.message);
         this.warn(`${err.message}; results were not sent.`);
         return;
@@ -264,9 +331,9 @@ class JiraCommentsReporter {
           await this.reportIssueDryRun(config, fullResult, key, entries, runId);
         } else {
           const callsLeft = toReport.slice(index).filter(Boolean).length * perIssue;
-          await this.reportIssue(client, config, fullResult, key, entries, runId, problems, callsLeft);
+          await this.reportIssue(client!, config, fullResult, key, entries, runId, problems, callsLeft);
         }
-      } catch (err) {
+      } catch (err: any) {
         problems.push(`${key}: ${err.message}`);
         this.warn(`${key}: ${err.message}`);
       }
@@ -274,20 +341,19 @@ class JiraCommentsReporter {
   }
 
   /** Work out the verdict, the rows and the screenshots to upload for one issue. */
-  prepareIssue(config, fullResult, key, entries, runId) {
-    const counts = { total: entries.length, passed: 0, failed: 0, skipped: 0, notRun: 0, flaky: 0 };
+  prepareIssue(config: T.Config, fullResult: FullResult | undefined, key: string, entries: Entry[], runId: string): Prepared {
+    const counts: T.Counts = { total: entries.length, passed: 0, failed: 0, skipped: 0, notRun: 0, flaky: 0 };
     for (const e of entries) {
       counts[e.category]++;
       if (e.flaky) counts.flaky++;
     }
-    // Tests that did not run say nothing about the issue, so the verdict is
-    // made from the ones that did. They do block a status change (below).
-    let verdict = 'PASS';
+    // Tests that did not run say nothing about the issue, though they do block a status change.
+    let verdict: T.Verdict = 'PASS';
     if (counts.failed > 0 || counts.passed === 0) verdict = 'FAIL';
     if (config.partialIsFail && counts.skipped > 0) verdict = 'FAIL';
 
     // Reasons not to transition or reassign: the evidence is incomplete.
-    const holdBack = [];
+    const holdBack: string[] = [];
     const stopped = fullResult && STOPPED_EARLY[fullResult.status];
     if (stopped) holdBack.push(stopped);
     const shard = this.shard();
@@ -299,9 +365,9 @@ class JiraCommentsReporter {
     const projects = new Set(entries.map((e) => projectName(e.test)));
     const rootDir = (this.playwrightConfig && this.playwrightConfig.rootDir) || process.cwd();
 
-    const uploads = [];
+    const uploads: Upload[] = [];
     let seq = 0;
-    const tests = entries.map((e) => {
+    const tests = entries.map((e): CommentTest => {
       const titles = authoredTitles(e.test).join(' › ');
       const project = projectName(e.test);
       const title = projects.size > 1 && project ? `[${project}] ${titles}` : titles;
@@ -312,7 +378,7 @@ class JiraCommentsReporter {
         ? `${path.relative(rootDir, e.test.location.file) || e.test.location.file}:${e.test.location.line}`
         : undefined;
 
-      const screenshots = [];
+      const screenshots: Upload[] = [];
       const wantShots = config.screenshots === 'all' || (config.screenshots === 'failed' && e.category === 'failed');
       if (wantShots && e.result) {
         for (const a of e.result.attachments || []) {
@@ -355,11 +421,8 @@ class JiraCommentsReporter {
     return { key, verdict, counts, tests, run, uploads, notes, holdBack, prefixes };
   }
 
-  /**
-   * Move the issue, unless it is already in the status the transition leads
-   * to, which is what a rerun of the same tests finds. Returns what was done.
-   */
-  async transition(client, key, wanted) {
+  /** Move the issue, unless a rerun finds it already where the transition leads. Returns what was done. */
+  async transition(client: JiraClient, key: string, wanted: T.Transition): Promise<string> {
     const want = String(wanted).trim();
     const isId = /^\d+$/.test(want);
     const current = await client.getStatus(key);
@@ -378,16 +441,11 @@ class JiraCommentsReporter {
     return `transitioned via ${String(t.name).trim()} (${t.id})`;
   }
 
-  /**
-   * How many shard reports merge-reports merged, or undefined when that cannot
-   * be told. Playwright keeps each shard's projects as separate project
-   * objects in a merged report, so each project name appears once per merged
-   * report.
-   */
-  mergedReports() {
+  /** Shard reports merged: a merged report keeps one project object per shard per name. */
+  mergedReports(): number | undefined {
     const suites = this.rootSuite && this.rootSuite.suites;
     if (!Array.isArray(suites) || !suites.length) return undefined;
-    const perName = new Map();
+    const perName = new Map<string, number>();
     for (const s of suites) {
       const project = typeof s.project === 'function' ? s.project() : undefined;
       const name = project ? project.name : s.title;
@@ -396,11 +454,8 @@ class JiraCommentsReporter {
     return Math.max(...perName.values());
   }
 
-  /**
-   * With expectedShards set, a reason to hold back transitions when the run
-   * did not merge exactly that many shard reports, or undefined.
-   */
-  missingShards(config) {
+  /** A reason to hold back transitions when the merge did not have exactly expectedShards reports. */
+  missingShards(config: T.Config): string | undefined {
     if (!config.expectedShards || this.shard()) return undefined;
     const merged = this.mergedReports();
     if (merged === undefined) return `expectedShards is ${config.expectedShards}, and how many shard reports were merged cannot be told`;
@@ -409,35 +464,29 @@ class JiraCommentsReporter {
   }
 
   /** { current, total } when this process runs one shard of several. */
-  shard() {
+  shard(): { current: number; total: number } | undefined {
     const shard = this.playwrightConfig && this.playwrightConfig.shard;
     return shard && shard.total > 1 ? shard : undefined;
   }
 
   /** The transition to run for this issue, or undefined for none. */
-  wantedTransition(config, prepared) {
+  wantedTransition(config: T.Config, prepared: Prepared): T.Transition | undefined {
     if (prepared.holdBack.length || !config.transitions) return undefined;
     const wanted = prepared.verdict === 'PASS' ? config.transitions.pass : config.transitions.fail;
     return wanted === undefined || wanted === null || wanted === '' ? undefined : wanted;
   }
 
   /** The assignee to set for this issue, or undefined for none. */
-  wantedAssignee(config, prepared) {
+  wantedAssignee(config: T.Config, prepared: Prepared): T.Options['assignOnFail'] {
     if (prepared.holdBack.length || prepared.verdict !== 'FAIL' || !config.assignOnFail) return undefined;
     return config.assignOnFail;
   }
 
   /**
-   * Render the comment within Jira's size limit. Rows that do not fit are
-   * taken out of prepared.tests, and their screenshots out of
-   * prepared.uploads, so nothing is uploaded for a row the comment leaves out.
-   *
-   * The first render, before the uploads, keeps room for the notes that
-   * replace screenshots whose upload fails. The final render (final: true),
-   * after the uploads, never drops a row: their screenshots are in Jira by
-   * then.
+   * Render within Jira's size limit, dropping rows that do not fit and their uploads. The final
+   * render, after the uploads, never drops a row: its screenshots are in Jira by then.
    */
-  renderComment(config, prepared, { final = false } = {}) {
+  renderComment(config: T.Config, prepared: Prepared, { final = false }: { final?: boolean } = {}): string {
     const header = typeof config.commentHeader === 'function'
       ? config.commentHeader({ key: prepared.key, verdict: prepared.verdict, counts: prepared.counts })
       : config.commentHeader;
@@ -457,32 +506,28 @@ class JiraCommentsReporter {
     return fitted.text;
   }
 
-  /**
-   * callsLeft: how many calls this issue and the ones after it still make
-   * after their uploads (comments, transitions, reassignments). Uploads stop
-   * when they would leave less than that many of the slowest answer so far
-   * before totalTimeout.
-   */
-  async reportIssue(client, config, fullResult, key, entries, runId, problems, callsLeft = 1) {
+  /** callsLeft: calls still to make after the uploads; uploads stop when those would not fit before totalTimeout. */
+  async reportIssue(
+    client: JiraClient, config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string, problems: string[], callsLeft = 1,
+  ): Promise<void> {
     const prepared = this.prepareIssue(config, fullResult, key, entries, runId);
     // Render first, so screenshots of rows that do not fit are never uploaded.
     this.renderComment(config, prepared);
-    const note = (msg) => {
+    const note = (msg: string): void => {
       problems.push(`${key}: ${msg}`);
       this.warn(`${key}: ${msg}`);
     };
 
-    let removed;
+    let removed: number | undefined;
     if (config.attachments === 'replace') {
       removed = await this.removeOldAttachments(client, key, prepared.prefixes, note);
     }
 
     let uploaded = 0;
-    let skipRest;
+    let skipRest: string | undefined;
     let skippedForTime = 0;
     for (const shot of prepared.uploads) {
-      // Keep time for the comments: this upload and every call still to make,
-      // each estimated at the slowest answer so far.
+      // Keep time for this upload and every call still to make, each at the slowest answer so far.
       if (!skipRest && client.slowest > 0 && client.timeLeft() < (callsLeft + 1) * client.slowest) {
         skipRest = SHOT_REASONS.timeLimit;
       }
@@ -493,16 +538,13 @@ class JiraCommentsReporter {
         continue;
       }
       try {
-        const data = shot.body || (await fs.promises.readFile(shot.path));
-        await client.addAttachment(key, { filename: shot.filename, contentType: shot.contentType, data });
+        const data = shot.body || (await fs.promises.readFile(shot.path as string));
+        await client.addAttachment(key, { filename: shot.filename as string, contentType: shot.contentType, data });
         uploaded++;
-      } catch (err) {
-        // Only the deadline stops calls after an upload; then the comment
-        // cannot be sent either.
+      } catch (err: any) {
+        // Only the deadline stops calls after an upload, and then the comment cannot go either.
         if (client.stopped) throw err;
-        // Otherwise the comment is still posted, with a note in place of the
-        // image. If Jira did not answer at all, the rest of this issue's
-        // screenshots are not tried; the comment finds out whether Jira is down.
+        // A note replaces the image; with no answer at all, the comment finds out whether Jira is down.
         note(`screenshot "${shot.name}" was not uploaded: ${err.message}`);
         shot.filename = undefined;
         if (err.noAnswer) {
@@ -516,8 +558,7 @@ class JiraCommentsReporter {
         + `before totalTimeout (${config.totalTimeout}ms) for the comments; raise totalTimeout to upload them.`);
     }
 
-    // Error messages and titles come from the tests, and a test can print a
-    // token or a URL with a password in it: mask those before they reach Jira.
+    // A test can print a token or a URL with a password: mask them before they reach Jira.
     await client.addComment(key, redact(this.renderComment(config, prepared, { final: true })));
     const done = [`${prepared.verdict}, comment posted`];
     if (prepared.omitted && prepared.omitted.count) done.push(`${prepared.omitted.count} rows left out to fit Jira's size limit`);
@@ -528,7 +569,7 @@ class JiraCommentsReporter {
     if (wanted !== undefined) {
       try {
         done.push(await this.transition(client, key, wanted));
-      } catch (err) {
+      } catch (err: any) {
         if (client.stopped) throw err;
         note(`transition failed: ${err.message}`);
       }
@@ -540,9 +581,9 @@ class JiraCommentsReporter {
 
     if (this.wantedAssignee(config, prepared)) {
       try {
-        await client.assign(key, config.assignOnFail);
+        await client.assign(key, config.assignOnFail!);
         done.push('reassigned');
-      } catch (err) {
+      } catch (err: any) {
         if (client.stopped) throw err;
         note(`reassign failed: ${err.message}`);
       }
@@ -551,16 +592,12 @@ class JiraCommentsReporter {
     this.log(`${key}: ${done.join(', ')}.`);
   }
 
-  /**
-   * attachments: 'replace': delete the attachments this reporter uploaded in
-   * earlier runs for the issue's tests, found by their filename prefix.
-   * Anything else on the issue is left alone. Returns how many were deleted.
-   */
-  async removeOldAttachments(client, key, prefixes, note) {
-    let existing;
+  /** attachments: 'replace': delete this reporter's earlier uploads for these tests, by filename prefix only. */
+  async removeOldAttachments(client: JiraClient, key: string, prefixes: string[], note: (msg: string) => void): Promise<number> {
+    let existing: { id: string | number; filename?: string }[];
     try {
       existing = await client.getAttachments(key);
-    } catch (err) {
+    } catch (err: any) {
       if (client.stopped) throw err;
       note(`old screenshots were not removed: ${err.message}`);
       return 0;
@@ -572,7 +609,7 @@ class JiraCommentsReporter {
       try {
         await client.deleteAttachment(a.id);
         removed++;
-      } catch (err) {
+      } catch (err: any) {
         if (client.stopped) throw err;
         note(`old screenshot "${name}" was not removed: ${err.message}`);
       }
@@ -580,7 +617,7 @@ class JiraCommentsReporter {
     return removed;
   }
 
-  async reportIssueDryRun(config, fullResult, key, entries, runId) {
+  async reportIssueDryRun(config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string): Promise<void> {
     const prepared = this.prepareIssue(config, fullResult, key, entries, runId);
     this.renderComment(config, prepared);
     const root = path.resolve(config.outputDir);
@@ -589,18 +626,17 @@ class JiraCommentsReporter {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) {
       throw new Error(`"${key}" cannot be used as a folder name under ${displayPath(root)}`);
     }
-    // Start from an empty folder, so files from an earlier dry run (a
-    // screenshot that is no longer taken) are not mistaken for this run's.
+    // Start empty, so an earlier dry run's files are not mistaken for this run's.
     await fs.promises.rm(dir, { recursive: true, force: true });
     await fs.promises.mkdir(dir, { recursive: true });
 
-    const attachments = [];
+    const attachments: object[] = [];
     for (const shot of prepared.uploads) {
       try {
-        const data = shot.body || (await fs.promises.readFile(shot.path));
-        await fs.promises.writeFile(path.join(dir, shot.filename), data);
+        const data = shot.body || (await fs.promises.readFile(shot.path as string));
+        await fs.promises.writeFile(path.join(dir, shot.filename as string), data);
         attachments.push({ filename: shot.filename, name: shot.name, contentType: shot.contentType, source: shot.path || null, size: data.length });
-      } catch (err) {
+      } catch (err: any) {
         this.warn(`${key}: screenshot "${shot.name}" could not be read: ${err.message}`);
         shot.filename = undefined;
       }
@@ -626,23 +662,30 @@ class JiraCommentsReporter {
   }
 }
 
-function displayPath(p) {
+function displayPath(p: string): string {
   const rel = path.relative(process.cwd(), p);
   return rel && !rel.startsWith('..') ? rel : p;
 }
 
-function projectName(test) {
+function projectName(test: PwTest): string {
   if (typeof test.titlePath === 'function') return test.titlePath()[1] || '';
   return '';
 }
 
-function errorMessages(result) {
+function errorMessages(result: PwResult): string[] {
   const errors = result.errors && result.errors.length ? result.errors : result.error ? [result.error] : [];
   return errors
     .map((e) => stripAnsi(e.message || e.stack || e.value || '').trim())
     .filter(Boolean);
 }
 
-module.exports = JiraCommentsReporter;
-module.exports.default = JiraCommentsReporter;
-module.exports.JiraCommentsReporter = JiraCommentsReporter;
+JiraCommentsReporter.default = JiraCommentsReporter;
+JiraCommentsReporter.JiraCommentsReporter = JiraCommentsReporter;
+
+declare namespace JiraCommentsReporter {
+  export type Options = T.Options;
+  export type Counts = T.Counts;
+  export type Transition = T.Transition;
+}
+
+export = JiraCommentsReporter;

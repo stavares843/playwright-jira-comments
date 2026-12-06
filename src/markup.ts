@@ -1,13 +1,14 @@
-'use strict';
+import type { Counts, Verdict } from './types';
+
+/** notRun and flaky are only shown when present. */
+export type SummaryCounts = Pick<Counts, 'total' | 'passed' | 'failed' | 'skipped'> & Partial<Pick<Counts, 'notRun' | 'flaky'>>;
 
 // Characters with meaning in Jira wiki markup. A backslash before any of them
 // renders the character itself.
 const SPECIAL_OR_BACKSLASH = /[|{}[\]*_+^~?!#\-\\]/g;
 
-// Jira's emoticon shortcuts: (y) (n) (i) (/) (x) (!) (+) (-) (?) (on) (off)
-// (*) (*r) (*g) (*b) (*y) (flag) (flagoff) and :) :( :P :D ;). In a title they
-// would render as icons. The opening "(" or the ":" / ";" is written as an
-// HTML entity, which Jira renders as the plain character.
+// Jira's emoticon shortcuts, such as (y), (flag) and :), would render titles as icons;
+// their "(" or ":" / ";" is written as an HTML entity instead.
 const ICON_OR_SPECIAL = new RegExp(
   '(\\((?:y|n|i|/|x|!|\\+|-|\\?|on|off|flag|flagoff|\\*[rgby]?)\\))'
   + '|(:[()PpDd]|;\\))'
@@ -18,32 +19,26 @@ const ICON_OR_SPECIAL = new RegExp(
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 
-function stripAnsi(text) {
+export function stripAnsi(text: unknown): string {
   return String(text).replace(ANSI, '');
 }
 
-/**
- * Escape plain text for use inline in Jira wiki markup (paragraphs and table
- * cells). Newlines are folded into spaces, because a newline ends a table row.
- * A backslash becomes the HTML entity &#92;, because "\\" is a forced line
- * break in wiki markup.
- */
-function escapeText(text) {
+/** Escape text for inline wiki markup: newlines end a table row, and "\\" is a forced line break. */
+export function escapeText(text: unknown): string {
   const plain = stripAnsi(text).replace(/\r?\n|\r/g, ' ');
-  // A URL is left as it is, so Jira still turns it into a link: a backslash
-  // in it (\_ in a path, say) would become part of the address.
+  // URLs stay as they are: a backslash in one would become part of the address.
   let out = '';
   let last = 0;
   for (const m of plain.matchAll(URL_TOKEN)) {
     const url = trimUrl(m[0]);
     out += escapePlain(plain.slice(last, m.index)) + url;
-    last = m.index + url.length;
+    last = (m.index as number) + url.length;
   }
   return out + escapePlain(plain.slice(last));
 }
 
-function escapePlain(text) {
-  return text.replace(ICON_OR_SPECIAL, (m, iconParen, iconPunct) => {
+function escapePlain(text: string): string {
+  return text.replace(ICON_OR_SPECIAL, (m: string, iconParen?: string, iconPunct?: string) => {
     if (iconParen) return `&#40;${iconParen.slice(1).replace(SPECIAL_OR_BACKSLASH, (ch) => `\\${ch}`)}`;
     if (iconPunct) return `${iconPunct[0] === ':' ? '&#58;' : '&#59;'}${iconPunct.slice(1)}`;
     return m === '\\' ? '&#92;' : `\\${m}`;
@@ -55,7 +50,7 @@ function escapePlain(text) {
 const URL_TOKEN = /\bhttps?:\/\/[^\s|\\[\]{}<>"']+/gi;
 
 /** Leave sentence punctuation after a URL out of it, and a ")" it did not open. */
-function trimUrl(url) {
+function trimUrl(url: string): string {
   let u = url.replace(/[.,;:!?*_~^+]+$/, '');
   while (u.endsWith(')') && (u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length) {
     u = u.slice(0, -1).replace(/[.,;:!?*_~^+]+$/, '');
@@ -63,12 +58,8 @@ function trimUrl(url) {
   return u;
 }
 
-/**
- * Prepare text for a {code} block. Wiki markup is not interpreted inside the
- * block, so nothing is escaped, except a literal "{code" which would close it
- * early. A zero-width space breaks that token without changing how it reads.
- */
-function codeBlockText(text, maxLength) {
+/** Text for a {code} block: only a literal "{code" needs breaking, with a zero-width space. */
+export function codeBlockText(text: unknown, maxLength?: number): string {
   let out = stripAnsi(text).replace(/\{(code|noformat)/gi, '{​$1');
   if (maxLength && out.length > maxLength) {
     out = `${out.slice(0, maxLength)}\n... (truncated, ${out.length - maxLength} more characters)`;
@@ -76,7 +67,7 @@ function codeBlockText(text, maxLength) {
   return out;
 }
 
-function formatDuration(ms) {
+export function formatDuration(ms: number | undefined): string {
   const n = Math.max(0, Math.round(ms || 0));
   if (n < 1000) return `${n}ms`;
   if (n < 60_000) return `${(n / 1000).toFixed(1)}s`;
@@ -85,7 +76,7 @@ function formatDuration(ms) {
   return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
 }
 
-const ICONS = {
+const ICONS: Record<string, string> = {
   passed: '(/)',
   failed: '(x)',
   skipped: '(!)',
@@ -93,10 +84,8 @@ const ICONS = {
   flaky: '(!)',
 };
 
-/**
- * Turn the verdict and counts for one issue into a single line.
- */
-function summaryLine(verdict, counts) {
+/** The verdict and counts for one issue, in one line. */
+export function summaryLine(verdict: Verdict, counts: SummaryCounts): string {
   const icon = verdict === 'PASS' ? '(/)' : '(x)';
   const color = verdict === 'PASS' ? '#00875a' : '#de350b';
   const parts = [`${counts.failed} failed`, `${counts.skipped} skipped`];
@@ -106,71 +95,101 @@ function summaryLine(verdict, counts) {
   return `${icon} {color:${color}}*${verdict}*{color}: ${counts.passed} of ${counts.total} ${noun} passed, ${parts.join(', ')}.`;
 }
 
-// Jira rejects a comment over 32,767 characters, and the whole comment is
-// lost. Aim below that, leaving room for the notes that replace images whose
-// upload failed.
-const COMMENT_BUDGET = 30_000;
+// Jira rejects a whole comment over 32,767 characters; leave room for upload-failure notes.
+export const COMMENT_BUDGET = 30_000;
 const MAX_TITLE = 300;
 const ERROR_LENGTHS = [2000, 1000, 500, 200];
-// After the error blocks are as short as they go, a test's error list is cut
-// to this many before any row is dropped.
+// Errors kept per test, once error blocks are as short as they go, before rows are dropped.
 const ERROR_COUNTS = [5, 1];
 // The most of the comment commentHeader may take.
-const MAX_HEADER = 2000;
+export const MAX_HEADER = 2000;
 
-// Why a screenshot is missing from the comment, shown after "could not be
-// uploaded". A failure Jira explained (a 4xx) is in the warning, not here.
-const SHOT_REASONS = {
+// Why a screenshot is missing; a failure Jira explained (a 4xx) is in the warning instead.
+export const SHOT_REASONS = {
   unreachable: 'Jira did not answer',
   timeLimit: 'time limit',
 };
 const LONGEST_REASON = Object.values(SHOT_REASONS).reduce((a, b) => (b.length > a.length ? b : a));
 
-function screenshotNote(name, reason) {
+export function screenshotNote(name: unknown, reason?: string): string {
   const shown = escapeText(shortTitle(String(name)).slice(0, 60));
   return `_Screenshot "${shown}" could not be uploaded${reason ? ` (${reason})` : ''}._`;
 }
 
-function shortTitle(title) {
+function shortTitle(title: unknown): string {
   const t = String(title);
   return t.length > MAX_TITLE ? `${t.slice(0, MAX_TITLE)}...` : t;
 }
 
-function imageMacro(filename, imageWidth) {
+export function imageMacro(filename: string, imageWidth?: number): string {
   const option = imageWidth ? `width=${Number(imageWidth)}` : 'thumbnail';
   return `!${filename}|${option}!`;
 }
 
-function statusCell(t) {
+function statusCell(t: CommentTest): string {
   if (t.flaky) return `${ICONS.flaky} passed (flaky, ${t.retries} ${t.retries === 1 ? 'retry' : 'retries'})`;
   const label = t.status === 'timedOut' ? 'timed out' : t.status;
-  const notes = [];
+  const notes: string[] = [];
   if (t.expectedFailure) notes.push('expected');
-  if (t.category === 'failed' && t.retries > 0) notes.push(`all ${t.retries + 1} attempts`);
+  if (t.category === 'failed' && (t.retries as number) > 0) notes.push(`all ${(t.retries as number) + 1} attempts`);
   if (t.interrupted && t.category !== 'notRun') notes.push('last attempt interrupted');
   return `${ICONS[t.category] || '(?)'} ${label}${notes.length ? ` (${notes.join(', ')})` : ''}`;
 }
 
-/**
- * Build the comment for one issue.
- *
- * @param {object} report
- * @param {string} report.verdict 'PASS' or 'FAIL'
- * @param {object} report.counts { total, passed, failed, skipped, flaky }
- * @param {Array} report.tests each { title, status, category, duration, errors, screenshots, flaky, retries, expectedFailure }
- *   where screenshots is [{ filename }] for uploaded images, or [{ failed: true, name }]
- * @param {object} [report.run] { startTime: Date, duration: number, url: string }
- * @param {object} [options] { header, imageWidth, maxErrorLength }
- */
-function buildComment(report, options = {}) {
-  const lines = [];
+export interface Screenshot {
+  name?: string;
+  filename?: string;
+  reason?: string;
+  contentType?: string;
+  path?: string;
+  body?: Uint8Array;
+}
+
+export interface CommentTest {
+  title: string;
+  status: string;
+  category: string;
+  duration?: number;
+  errors?: string[];
+  screenshots?: Screenshot[];
+  flaky?: boolean;
+  retries?: number;
+  interrupted?: boolean;
+  expectedFailure?: boolean;
+  location?: string;
+}
+
+export interface Omitted {
+  count: number;
+  failed: number;
+}
+
+export interface CommentReport {
+  verdict: Verdict;
+  counts: SummaryCounts;
+  tests: CommentTest[];
+  run?: { startTime?: Date | string | number; duration?: number; url?: string };
+  notes?: string[];
+  omitted?: Omitted;
+}
+
+export interface CommentOptions {
+  header?: string;
+  imageWidth?: number;
+  maxErrorLength?: number;
+  maxErrors?: number;
+}
+
+/** The wiki markup comment for one issue. */
+export function buildComment(report: CommentReport, options: CommentOptions = {}): string {
+  const lines: string[] = [];
   const header = options.header === undefined ? 'h3. Playwright results' : capHeader(options.header);
   if (header) lines.push(header);
 
   lines.push(summaryLine(report.verdict, report.counts));
 
   const run = report.run || {};
-  const runParts = [];
+  const runParts: string[] = [];
   if (run.startTime) runParts.push(new Date(run.startTime).toISOString().replace(/\.\d+Z$/, 'Z'));
   if (run.duration !== undefined) runParts.push(`took ${formatDuration(run.duration)}`);
   if (run.url) runParts.push(`[CI run|${run.url}]`);
@@ -205,7 +224,7 @@ function buildComment(report, options = {}) {
       const more = errors.length - maxErrors;
       lines.push(`_${more} more ${more === 1 ? 'error' : 'errors'} not shown._`);
     }
-    const embedded = shots.filter((s) => s.filename).map((s) => imageMacro(s.filename, options.imageWidth));
+    const embedded = shots.filter((s) => s.filename).map((s) => imageMacro(s.filename as string, options.imageWidth));
     if (embedded.length) lines.push(embedded.join(' '));
     for (const s of shots.filter((x) => !x.filename)) {
       lines.push(screenshotNote(s.name, s.reason));
@@ -215,11 +234,8 @@ function buildComment(report, options = {}) {
   return lines.join('\n');
 }
 
-/**
- * commentHeader, cut to MAX_HEADER characters at a line break, with any
- * {code}, {noformat} or {panel} block it leaves open closed again.
- */
-function capHeader(header, max = MAX_HEADER) {
+/** commentHeader cut at a line break to max, closing any block the cut leaves open. */
+export function capHeader(header: unknown, max: number = MAX_HEADER): string {
   const text = String(header);
   if (text.length <= max) return text;
   let limit = max;
@@ -234,46 +250,43 @@ function capHeader(header, max = MAX_HEADER) {
   }
 }
 
-/**
- * The room to keep free for the notes that replace screenshots whose upload
- * fails, beyond what their image macros already take, so that a second render
- * after the uploads fits without dropping a row.
- */
-function noteReserve(tests, imageWidth) {
+/** Room for upload-failure notes beyond their macros, so the render after uploads still fits. */
+function noteReserve(tests: CommentTest[], imageWidth?: number): number {
   let reserve = 0;
   for (const t of tests) {
     const shots = t.screenshots || [];
     if (!shots.length) continue;
-    const macros = shots.filter((x) => x.filename).map((x) => imageMacro(x.filename, imageWidth)).join(' ');
+    const macros = shots.filter((x) => x.filename).map((x) => imageMacro(x.filename as string, imageWidth)).join(' ');
     const notes = shots.map((x) => screenshotNote(x.name, LONGEST_REASON)).join('\n');
     reserve += Math.max(0, notes.length - macros.length);
   }
   return reserve;
 }
 
+export interface Fitted {
+  text: string;
+  tests: CommentTest[];
+  omitted: Omitted;
+  maxErrorLength: number;
+  maxErrors?: number;
+}
+
 /**
- * Render the comment within budget characters. First the error blocks are
- * cut shorter, then each test's error list is cut to its first few, then
- * rows are dropped (passing and skipped ones first, from the end) and
- * replaced by one line saying how many are not shown.
- *
- * options.reserveForNotes keeps room for the notes that replace screenshots
- * whose upload fails (use it before the uploads). options.keepRows never
- * drops a row (use it after the uploads, when the rows' screenshots are
- * already in Jira): what still does not fit is cut at the end.
- *
- * Returns { text, tests, omitted, maxErrorLength, maxErrors }: the tests that
- * are in the comment, and { count, failed } for the ones that are not
- * (including any the report already left out).
+ * Fit the comment in budget: shorter errors, fewer errors, then drop rows, non-failures first.
+ * reserveForNotes is for before the uploads; keepRows for after, when the screenshots are in Jira.
  */
-function fitComment(report, options = {}, budget = COMMENT_BUDGET) {
+export function fitComment(
+  report: CommentReport,
+  options: CommentOptions & { reserveForNotes?: boolean; keepRows?: boolean } = {},
+  budget: number = COMMENT_BUDGET,
+): Fitted {
   const prior = report.omitted || { count: 0, failed: 0 };
   const { reserveForNotes, keepRows, ...buildOptions } = options;
-  const render = (tests, maxErrorLength, omitted, maxErrors) => buildComment(
+  const render = (tests: CommentTest[], maxErrorLength: number, omitted: Omitted, maxErrors?: number): string => buildComment(
     { ...report, tests, omitted },
     { ...buildOptions, maxErrorLength, maxErrors },
   );
-  const limit = (tests) => (reserveForNotes ? budget - noteReserve(tests, options.imageWidth) : budget);
+  const limit = (tests: CommentTest[]): number => (reserveForNotes ? budget - noteReserve(tests, options.imageWidth) : budget);
 
   const base = options.maxErrorLength || 3000;
   const lengths = [base, ...ERROR_LENGTHS.filter((l) => l < base)];
@@ -298,7 +311,7 @@ function fitComment(report, options = {}, budget = COMMENT_BUDGET) {
     ...indexed.filter((x) => x.t.category !== 'failed').reverse(),
     ...indexed.filter((x) => x.t.category === 'failed').reverse(),
   ];
-  const attempt = (k) => {
+  const attempt = (k: number): Fitted => {
     const dropped = new Set(dropOrder.slice(0, k).map((x) => x.i));
     const tests = report.tests.filter((_, i) => !dropped.has(i));
     const failed = dropOrder.slice(0, k).filter((x) => x.t.category === 'failed').length;
@@ -324,13 +337,9 @@ function fitComment(report, options = {}, budget = COMMENT_BUDGET) {
 const CUT_NOTE = "_(comment cut to fit Jira's size limit)_";
 const BLOCK_TOKEN = /\{(code|noformat|panel)(:[^}\n]*)?\}/g;
 
-/**
- * The closing tags for the {code}, {noformat} and {panel} blocks still open at
- * the end of text, innermost first. Inside {code} and {noformat} nothing is
- * markup, so only the matching tag closes them.
- */
-function openBlockClosers(text) {
-  const stack = [];
+/** Closers for blocks still open at the end, innermost first; inside {code} only {code} closes. */
+function openBlockClosers(text: string): string[] {
+  const stack: string[] = [];
   for (const m of text.matchAll(BLOCK_TOKEN)) {
     const name = m[1];
     const top = stack[stack.length - 1];
@@ -345,13 +354,8 @@ function openBlockClosers(text) {
   return stack.reverse().map((name) => `{${name}}`);
 }
 
-/**
- * Cut wiki markup to at most budget characters, ending with a note. The cut is
- * made at a line break where there is one, so no macro or table row is split,
- * and every {code}, {noformat} or {panel} block left open is closed before the
- * note, so the note and anything after it are not swallowed by the block.
- */
-function cutMarkup(text, budget) {
+/** Cut at a line break to budget, ending with a note, and close open blocks so the note is not inside one. */
+export function cutMarkup(text: string, budget: number): string {
   if (text.length <= budget) return text;
   let limit = budget - CUT_NOTE.length - 1;
   for (;;) {
@@ -367,20 +371,3 @@ function cutMarkup(text, budget) {
     limit -= out.length - budget;
   }
 }
-
-module.exports = {
-  COMMENT_BUDGET,
-  MAX_HEADER,
-  capHeader,
-  fitComment,
-  cutMarkup,
-  buildComment,
-  escapeText,
-  codeBlockText,
-  formatDuration,
-  stripAnsi,
-  summaryLine,
-  imageMacro,
-  screenshotNote,
-  SHOT_REASONS,
-};

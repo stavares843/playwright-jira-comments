@@ -1,13 +1,14 @@
-'use strict';
+import { redact } from './config';
+import type { Credentials } from './config';
 
-const { redact } = require('./config');
+export class JiraError extends Error {
+  declare status: number | undefined;
+  declare body: unknown;
+  declare notSent: boolean;
+  /** No HTTP answer at all (network error or timeout), as opposed to an error answer. */
+  declare noAnswer: boolean;
 
-class JiraError extends Error {
-  /**
-   * noAnswer: the call got no HTTP answer at all (a network error or a
-   * timeout), as opposed to an error answer from Jira.
-   */
-  constructor(message, { status, body, notSent, noAnswer } = {}) {
+  constructor(message: string, { status, body, notSent, noAnswer }: { status?: number; body?: unknown; notSent?: boolean; noAnswer?: boolean } = {}) {
     super(message);
     this.name = 'JiraError';
     this.status = status;
@@ -17,38 +18,46 @@ class JiraError extends Error {
   }
 }
 
+interface SendOptions {
+  json?: unknown;
+  /** A request body fetch accepts, such as FormData. */
+  body?: unknown;
+  headers?: Record<string, string>;
+  breaker?: boolean;
+}
+
+export interface JiraTransition {
+  id: string | number;
+  name?: string;
+  to?: { name?: string };
+}
+
 /**
- * A small Jira REST API v2 client: only the calls this reporter needs.
- * Uses the global fetch, FormData and Blob.
- *
- * A 429 (rate limited) or 5xx answer is retried, up to maxAttempts tries in
- * all, waiting as long as Retry-After asks (seconds or an HTTP date) or else
- * an exponential backoff from retryBaseDelay. The waits for one call add up
- * to at most maxRetryWait, and never run past the deadline; a Retry-After
- * longer than that is not waited for. Other 4xx answers are never retried.
- *
- * It has a circuit breaker: after the first network error or timeout, or a
- * 429 or 5xx answer that is still there after the retries, every later call
- * fails at once without touching the network, so a Jira that is down or
- * hanging costs one request timeout, not one per call. Any other 4xx answer
- * (a wrong key, a missing permission) is about that one call and does not
- * stop the others. A call made with { breaker: false } (screenshot uploads)
- * never opens it: an upload can fail for reasons of its own (its size, a proxy
- * limit on request bodies), so its failure goes back to the caller, and the
- * comment that follows, which does count, finds out whether Jira is down.
- * Reaching the deadline stops every call either way.
- *
- * deadline, when set, is a Date.now() value after which no call is started
- * and any call in flight is aborted.
+ * The Jira REST v2 calls this reporter needs. 429 and 5xx are retried within maxRetryWait and the deadline.
+ * A breaker stops all calls after Jira looks down, so an outage costs one timeout; uploads never trip it.
  */
-class JiraClient {
-  /**
-   * credentials is { type: 'basic', email, apiToken } or { type: 'bearer', token },
-   * as returned by resolveCredentials().
-   */
+export class JiraClient {
+  declare baseUrl: string;
+  declare requestTimeout: number;
+  declare deadline: number | undefined;
+  declare maxAttempts: number;
+  declare maxRetryWait: number;
+  declare retryBaseDelay: number;
+  declare stopped: string | undefined;
+  declare slowest: number;
+  declare authorization: string;
+
   constructor({
     baseUrl, credentials, requestTimeout = 30_000, deadline,
     maxAttempts = 3, maxRetryWait = 30_000, retryBaseDelay = 1000,
+  }: {
+    baseUrl: string;
+    credentials?: Credentials;
+    requestTimeout?: number;
+    deadline?: number;
+    maxAttempts?: number;
+    maxRetryWait?: number;
+    retryBaseDelay?: number;
   }) {
     this.baseUrl = String(baseUrl).replace(/\/+$/, '');
     this.requestTimeout = requestTimeout;
@@ -57,8 +66,7 @@ class JiraClient {
     this.maxRetryWait = maxRetryWait;
     this.retryBaseDelay = retryBaseDelay;
     this.stopped = undefined;
-    // The longest Jira has taken to answer one request so far, in ms. Used to
-    // estimate how long the calls still to make will take.
+    // The slowest answer so far, to estimate how long the remaining calls take.
     this.slowest = 0;
     if (credentials && credentials.type === 'basic' && credentials.email && credentials.apiToken) {
       this.authorization = `Basic ${Buffer.from(`${credentials.email}:${credentials.apiToken}`).toString('base64')}`;
@@ -70,28 +78,24 @@ class JiraClient {
   }
 
   /** Milliseconds left before the deadline (totalTimeout), or Infinity. */
-  timeLeft() {
+  timeLeft(): number {
     return this.deadline === undefined ? Infinity : this.deadline - Date.now();
   }
 
   /** Open the circuit: no further calls are made. */
-  stop(reason) {
+  stop(reason: string): void {
     if (!this.stopped) this.stopped = reason;
   }
 
-  /**
-   * Send one call, retrying a 429 or 5xx answer. Returns the parsed body.
-   * breaker: false keeps a failure of this call from opening the circuit
-   * breaker.
-   */
-  async request(method, path, options = {}) {
+  /** Send one call, retrying a 429 or 5xx answer; returns the parsed body. */
+  async request(method: string, path: string, options: SendOptions = {}): Promise<any> {
     const { breaker = true } = options;
     let waited = 0;
     for (let attempt = 1; ; attempt++) {
       const outcome = await this.send(method, path, options);
       if (!outcome.error) return outcome.data;
       const { error, retryAfter } = outcome;
-      const retryable = error.status === 429 || error.status >= 500;
+      const retryable = error.status === 429 || (error.status as number) >= 500;
       if (!retryable) throw error;
 
       let wait = retryAfter !== undefined ? retryAfter : this.retryBaseDelay * 2 ** (attempt - 1);
@@ -114,11 +118,8 @@ class JiraClient {
     }
   }
 
-  /**
-   * One HTTP call. Returns { data } on success, or { error, retryAfter } for
-   * an HTTP error answer; throws on a network error or timeout.
-   */
-  async send(method, path, { json, body, headers = {}, breaker = true } = {}) {
+  /** One HTTP call: { data }, or { error, retryAfter } for an error answer; throws when there is no answer. */
+  async send(method: string, path: string, { json, body, headers = {}, breaker = true }: SendOptions = {}): Promise<{ data?: any; error?: undefined } | { error: JiraError; retryAfter: number | undefined; data?: undefined }> {
     if (this.stopped) {
       throw new JiraError(`${method} ${path} not sent: Jira calls stopped after an earlier problem (${this.stopped})`, { notSent: true });
     }
@@ -133,7 +134,7 @@ class JiraClient {
     const url = `${this.baseUrl}${path}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), limit);
-    const init = {
+    const init: { method: string; headers: Record<string, string>; signal: AbortSignal; body?: BodyInit } = {
       method,
       headers: { Accept: 'application/json', Authorization: this.authorization, ...headers },
       signal: controller.signal,
@@ -142,18 +143,18 @@ class JiraClient {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(json);
     } else if (body !== undefined) {
-      init.body = body;
+      init.body = body as BodyInit;
     }
 
-    let res;
-    let text;
+    let res: Response;
+    let text: string;
     const started = Date.now();
     try {
       res = await fetch(url, init);
       text = await res.text();
       this.slowest = Math.max(this.slowest, Date.now() - started);
-    } catch (err) {
-      let reason;
+    } catch (err: any) {
+      let reason: string;
       if (controller.signal.aborted) {
         reason = byDeadline ? 'totalTimeout reached' : `no answer within requestTimeout (${this.requestTimeout}ms)`;
       } else {
@@ -167,7 +168,7 @@ class JiraClient {
       clearTimeout(timer);
     }
 
-    let data = text;
+    let data: any = text;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
@@ -186,17 +187,14 @@ class JiraClient {
     return { data };
   }
 
-  issuePath(key, suffix) {
+  issuePath(key: string, suffix: string): string {
     return `/rest/api/2/issue/${encodeURIComponent(key)}/${suffix}`;
   }
 
-  /**
-   * Upload one file. Returns Jira's attachment records. A failed upload never
-   * opens the circuit breaker; the comment that follows it decides.
-   */
-  addAttachment(key, { filename, contentType, data }) {
+  /** Upload one file. A failed upload never opens the breaker; the comment after it decides. */
+  addAttachment(key: string, { filename, contentType, data }: { filename: string; contentType?: string; data: Uint8Array | string }): Promise<any> {
     const form = new FormData();
-    form.append('file', new Blob([data], { type: contentType || 'application/octet-stream' }), filename);
+    form.append('file', new Blob([data as BlobPart], { type: contentType || 'application/octet-stream' }), filename);
     return this.request('POST', this.issuePath(key, 'attachments'), {
       body: form,
       headers: { 'X-Atlassian-Token': 'no-check' },
@@ -204,46 +202,43 @@ class JiraClient {
     });
   }
 
-  addComment(key, body) {
+  addComment(key: string, body: string): Promise<any> {
     return this.request('POST', this.issuePath(key, 'comment'), { json: { body } });
   }
 
   /** The name of the issue's current status. */
-  async getStatus(key) {
+  async getStatus(key: string): Promise<string | undefined> {
     const data = await this.request('GET', `/rest/api/2/issue/${encodeURIComponent(key)}?fields=status`);
     return data && data.fields && data.fields.status ? String(data.fields.status.name) : undefined;
   }
 
   /** The issue's attachments, as [{ id, filename }]. */
-  async getAttachments(key) {
+  async getAttachments(key: string): Promise<{ id: string | number; filename?: string }[]> {
     const data = await this.request('GET', `/rest/api/2/issue/${encodeURIComponent(key)}?fields=attachment`);
     return (data && data.fields && data.fields.attachment) || [];
   }
 
-  deleteAttachment(id) {
-    return this.request('DELETE', `/rest/api/2/attachment/${encodeURIComponent(id)}`);
+  deleteAttachment(id: string | number): Promise<any> {
+    return this.request('DELETE', `/rest/api/2/attachment/${encodeURIComponent(String(id))}`);
   }
 
-  async getTransitions(key) {
+  async getTransitions(key: string): Promise<JiraTransition[]> {
     const data = await this.request('GET', this.issuePath(key, 'transitions'));
     return (data && data.transitions) || [];
   }
 
-  doTransition(key, id) {
+  doTransition(key: string, id: string | number): Promise<any> {
     return this.request('POST', this.issuePath(key, 'transitions'), { json: { transition: { id: String(id) } } });
   }
 
   /** assignee is { accountId } on Cloud or { name } on Server/Data Center. */
-  assign(key, assignee) {
+  assign(key: string, assignee: { accountId: string } | { name: string }): Promise<any> {
     return this.request('PUT', this.issuePath(key, 'assignee'), { json: assignee });
   }
 }
 
-/**
- * Milliseconds to wait from a Retry-After header: a number of seconds or an
- * HTTP date. undefined when the header is missing or not understood.
- */
-function parseRetryAfter(value, now = Date.now()) {
+/** Milliseconds from a Retry-After of seconds or an HTTP date; undefined when not understood. */
+export function parseRetryAfter(value: string | null | undefined, now: number = Date.now()): number | undefined {
   if (value === null || value === undefined) return undefined;
   const v = String(value).trim();
   if (/^\d+(\.\d+)?$/.test(v)) return Math.round(Number(v) * 1000);
@@ -252,18 +247,13 @@ function parseRetryAfter(value, now = Date.now()) {
   return Math.max(0, date - now);
 }
 
-function sameName(a, b) {
+export function sameName(a: unknown, b: unknown): boolean {
   return a !== undefined && a !== null && b !== undefined && b !== null
     && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 }
 
-/**
- * Pick the transition to run. A value of digits is matched against the
- * transition id. Anything else is matched, ignoring case and surrounding
- * spaces, against the transition's name and then against the name of the
- * status it leads to.
- */
-function findTransition(transitions, wanted) {
+/** Digits match the id; anything else the transition name, then the status it leads to. */
+export function findTransition(transitions: JiraTransition[], wanted: unknown): JiraTransition | null {
   const w = String(wanted).trim();
   if (/^\d+$/.test(w)) return transitions.find((t) => String(t.id) === w) || null;
   return (
@@ -272,5 +262,3 @@ function findTransition(transitions, wanted) {
     null
   );
 }
-
-module.exports = { JiraClient, JiraError, findTransition, sameName, parseRetryAfter };

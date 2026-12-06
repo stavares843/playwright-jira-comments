@@ -1,13 +1,29 @@
-'use strict';
+export const DEFAULT_KEY_PATTERN = /[A-Z][A-Z0-9_]+-\d+/;
 
-const DEFAULT_KEY_PATTERN = /[A-Z][A-Z0-9_]+-\d+/;
+export interface KeyMatchers {
+  exact: RegExp;
+  inTitle: RegExp;
+  asTag: RegExp;
+  ignoreCase: boolean;
+  projects: Set<string> | undefined;
+}
 
-/**
- * Find the anchors (^ and $) in a pattern source that are outside a character
- * class and not escaped. Returns their positions.
- */
-function anchorPositions(src) {
-  const found = [];
+interface Annotation {
+  type: string;
+  description?: string;
+}
+
+/** The parts of a Playwright TestCase that carry keys. */
+export interface KeyedTest {
+  title: string;
+  titlePath?: () => string[];
+  annotations?: Annotation[];
+  tags?: string[];
+}
+
+/** Positions of unescaped ^ and $ outside a character class. */
+function anchorPositions(src: string): number[] {
+  const found: number[] = [];
   let inClass = false;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
@@ -19,13 +35,9 @@ function anchorPositions(src) {
   return found;
 }
 
-/**
- * The source and flags to build matchers from. A leading ^ and a trailing $
- * are removed, because the pattern is embedded in larger expressions; an
- * anchor anywhere else is an error. Of a RegExp's flags, i, u and v are kept.
- */
-function keySource(pattern) {
-  let src;
+/** The pattern is embedded in larger expressions, so outer anchors go and inner ones are an error. */
+function keySource(pattern: unknown): { src: string; flags: string } {
+  let src: string;
   let flags = '';
   if (!pattern) src = DEFAULT_KEY_PATTERN.source;
   else if (pattern instanceof RegExp) {
@@ -45,32 +57,22 @@ function keySource(pattern) {
   // Fail here, with a clear message, if the pattern does not compile.
   try {
     new RegExp(src, flags); // eslint-disable-line no-new
-  } catch (err) {
+  } catch (err: any) {
     throw new Error(`keyPattern is not a valid regular expression: ${err.message}`);
   }
   return { src, flags };
 }
 
-function normaliseProjects(projects) {
+function normaliseProjects(projects: unknown): Set<string> | undefined {
   if (projects === undefined || projects === null) return undefined;
   if (!Array.isArray(projects) || !projects.every((p) => typeof p === 'string' && p.trim())) {
     throw new Error('projects must be an array of project keys, such as [\'PROJ\']');
   }
-  return new Set(projects.map((p) => p.trim().toUpperCase()));
+  return new Set((projects as string[]).map((p) => p.trim().toUpperCase()));
 }
 
-/**
- * Compile the matchers used to find issue keys.
- *
- * - exact: a whole token from an annotation description is a key
- * - inTitle: "@PROJ-123" in a title, or a bracket group such as "[PROJ-123]"
- *   or "[PROJ-1, PROJ-2]" (its content is read like an annotation)
- * - asTag: a whole Playwright tag, "@PROJ-123"
- *
- * projects, when given, is an allow-list of project keys; keys of any other
- * project are ignored wherever they are found.
- */
-function compileKeyMatchers(pattern, { projects } = {}) {
+/** Matchers for a whole annotation token, "@KEY" or "[KEY, ...]" in a title, and a "@KEY" tag. */
+export function compileKeyMatchers(pattern?: unknown, { projects }: { projects?: unknown } = {}): KeyMatchers {
   const { src, flags } = keySource(pattern);
   return {
     exact: new RegExp(`^(?:${src})$`, flags),
@@ -82,11 +84,11 @@ function compileKeyMatchers(pattern, { projects } = {}) {
 }
 
 /** The keys in a title: @KEY tokens, and bracket groups that are key lists. */
-function keysInTitle(text, matchers) {
-  const found = [];
+function keysInTitle(text: string, matchers: KeyMatchers): string[] {
+  const found: string[] = [];
   const regex = matchers.inTitle;
   regex.lastIndex = 0;
-  let m;
+  let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
     if (m[1]) found.push(m[1]);
     else if (m[2]) found.push(...(keysInDescription(m[2], matchers) || []));
@@ -95,12 +97,8 @@ function keysInTitle(text, matchers) {
   return found;
 }
 
-/**
- * The titles a test was written with: its describe blocks and its own title.
- * titlePath() is [root, project, file, ...describes, title]; the first three are
- * not written by the author, and the file path could contain a key by accident.
- */
-function authoredTitles(test) {
+/** Describe and test titles; root, project and file are not authored and could hold a key by accident. */
+export function authoredTitles(test: { title: string; titlePath?: () => string[] }): string[] {
   if (typeof test.titlePath === 'function') {
     const path = test.titlePath();
     if (path.length > 3) return path.slice(3);
@@ -112,12 +110,8 @@ function authoredTitles(test) {
 // spaces around it (a slash without them is part of a URL).
 const SEPARATORS = /\s+\/\s+|[\s,;|]+/;
 
-/**
- * One token of a key list, as the key it names: "@PROJ-1", "[PROJ-1]",
- * "PROJ-1." and "https://example.atlassian.net/browse/PROJ-1" all give
- * "PROJ-1". Anything else is returned as it is, to be checked by the caller.
- */
-function keyToken(token) {
+/** "@PROJ-1", "[PROJ-1]", "PROJ-1." and a /browse/PROJ-1 link all name PROJ-1. */
+function keyToken(token: string): string {
   let t = token.replace(/[.,;:]+$/, '');
   const browse = /^https?:\/\/\S*?\/browse\/([^/?#\s]+)\/?(?:[?#]\S*)?$/i.exec(t);
   if (browse) return decodeURIComponentSafe(browse[1]);
@@ -127,7 +121,7 @@ function keyToken(token) {
   return t.replace(/[.,;:]+$/, '');
 }
 
-function decodeURIComponentSafe(text) {
+function decodeURIComponentSafe(text: string): string {
   try {
     return decodeURIComponent(text);
   } catch {
@@ -135,32 +129,21 @@ function decodeURIComponentSafe(text) {
   }
 }
 
-/**
- * Read an annotation description as a list of keys separated by commas,
- * semicolons, pipes, " / " or whitespace. A key may be written as "@KEY",
- * "[KEY]", with a trailing ".", ",", ";" or ":", or as a /browse/KEY link.
- * Every token must be a whole key; if one is not, the description is not a
- * key list (it is prose, which can contain things like "UTF-8") and gives no
- * keys. Returns undefined in that case.
- */
-function keysInDescription(description, matchers) {
+/** A description is a key list only if every token is a key: prose can hold "UTF-8". */
+function keysInDescription(description: string, matchers: KeyMatchers): string[] | undefined {
   const tokens = String(description).split(SEPARATORS).filter(Boolean).map(keyToken);
   if (!tokens.length || !tokens.every((t) => matchers.exact.test(t))) return undefined;
   return tokens;
 }
 
-/**
- * Find every issue key a test is linked to, in first-seen order.
- *
- * @param {object} test a Playwright TestCase
- * @param {object} [result] a Playwright TestResult; its annotations are read too
- * @param {object} options { matchers, annotationType, onIgnoredAnnotation }
- *   onIgnoredAnnotation(description) is called for an annotation of the
- *   right type that is not a list of keys.
- */
-function issueKeysForTest(test, result, options) {
+/** Every issue key a test and its result are linked to, first seen first. */
+export function issueKeysForTest(
+  test: KeyedTest,
+  result: { annotations?: Annotation[] } | undefined,
+  options: { matchers: KeyMatchers; annotationType?: string; onIgnoredAnnotation?: (description: string) => void },
+): string[] {
   const { matchers, annotationType = 'jira', onIgnoredAnnotation } = options;
-  const found = [];
+  const found: string[] = [];
 
   const annotations = [...(test.annotations || []), ...((result && result.annotations) || [])];
   for (const a of annotations) {
@@ -178,7 +161,7 @@ function issueKeysForTest(test, result, options) {
 
   for (const title of authoredTitles(test)) found.push(...keysInTitle(title, matchers));
 
-  const keys = new Set();
+  const keys = new Set<string>();
   for (const raw of found) {
     const key = matchers.ignoreCase ? raw.toUpperCase() : raw;
     if (matchers.projects) {
@@ -189,10 +172,3 @@ function issueKeysForTest(test, result, options) {
   }
   return [...keys];
 }
-
-module.exports = {
-  DEFAULT_KEY_PATTERN,
-  compileKeyMatchers,
-  issueKeysForTest,
-  authoredTitles,
-};
