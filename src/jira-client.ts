@@ -252,10 +252,15 @@ export function sameName(a: unknown, b: unknown): boolean {
     && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 }
 
+/** A transition given as digits is an id; anything else is a name. */
+export function isTransitionId(wanted: string): boolean {
+  return /^\d+$/.test(wanted);
+}
+
 /** Digits match the id; anything else the transition name, then the status it leads to. */
 export function findTransition(transitions: JiraTransition[], wanted: unknown): JiraTransition | null {
   const w = String(wanted).trim();
-  if (/^\d+$/.test(w)) return transitions.find((t) => String(t.id) === w) || null;
+  if (isTransitionId(w)) return transitions.find((t) => String(t.id) === w) || null;
   return (
     transitions.find((t) => sameName(t.name, w)) ||
     transitions.find((t) => t.to && sameName(t.to.name, w)) ||
