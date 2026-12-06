@@ -120,6 +120,10 @@ the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
 
 ### All options
 
+Options are checked when Playwright loads the reporter, so a typo such as
+`screenshots: 'some'` stops the run at startup with a message instead of being
+found after the tests.
+
 | Option | Default | What it does |
 | --- | --- | --- |
 | `keyPattern` | `/[A-Z][A-Z0-9_]+-\d+/` | What an issue key looks like. A RegExp or a string. A RegExp's `i` flag is kept (keys are then upper-cased); a `^` at the start and a `$` at the end are removed, and an anchor anywhere else is an error. |
@@ -134,8 +138,8 @@ the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
 | `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. |
 | `runUrl` | GitHub Actions run URL | A link to the CI run, shown in the comment. Detected on GitHub Actions. |
 | `dryRun` | `false` (`JIRA_DRY_RUN`) | Write the comments to disk and call nothing. |
-| `outputDir` | `'jira-dry-run'` | Where a dry run writes. |
-| `onlyOnCI` | `false` | Do nothing unless the `CI` environment variable is set. |
+| `outputDir` | `'jira-dry-run'` | Where a dry run writes. Each issue's folder is emptied before it is written. |
+| `onlyOnCI` | `false` | Do nothing unless the `CI` environment variable is set to something other than `false`, `0`, `no` or `off`. |
 | `failOnJiraError` | `false` | Mark the Playwright run as failed if anything sent to Jira fails. |
 | `requestTimeout` | `30000` | Milliseconds per Jira request. |
 | `totalTimeout` | `120000` | Milliseconds for all Jira calls of the run together. After that, nothing more is sent. |

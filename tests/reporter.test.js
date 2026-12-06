@@ -332,6 +332,12 @@ test('onlyOnCI sends nothing outside CI', async (t) => {
   assert.equal(jira.requests.length, 0);
   assert.ok(out.log.some((l) => l.includes('onlyOnCI')));
 
+  for (const value of ['false', '0', '']) {
+    setEnv(t, { CI: value });
+    await runReporter(new Reporter({ baseUrl: jira.url, onlyOnCI: true }), scenario());
+    assert.equal(jira.requests.length, 0, `CI=${JSON.stringify(value)} is not CI`);
+  }
+
   setEnv(t, { CI: 'true' });
   await runReporter(new Reporter({ baseUrl: jira.url, onlyOnCI: true }), scenario());
   assert.ok(jira.requests.length > 0);
@@ -437,7 +443,10 @@ test('baseUrl with credentials in it is rejected without echoing them', async (t
   const out = captureConsole(t);
   const jira = await withMock(t);
   const withUser = jira.url.replace('http://', 'http://admin:hunter22@');
-  assert.equal(await runReporter(new Reporter({ baseUrl: withUser }), scenario()), undefined);
+  assert.throws(() => new Reporter({ baseUrl: withUser }), (e) => /user name or password/.test(e.message) && !e.message.includes('hunter22'));
+  // from the environment it is only known at the end of the run: a warning
+  setEnv(t, { JIRA_BASE_URL: withUser });
+  assert.equal(await runReporter(new Reporter({}), scenario()), undefined);
   assert.equal(jira.requests.length, 0);
   assert.ok(out.warn.some((l) => l.includes('baseUrl must not contain a user name or password')));
   assert.ok(!out.warn.concat(out.log).some((l) => l.includes('hunter22') || l.includes('admin')));
@@ -563,10 +572,13 @@ test('a 5xx opens the circuit breaker; later issues are not contacted', async (t
   assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
 });
 
-test('totalTimeout and requestTimeout must be positive numbers', async (t) => {
-  const out = captureConsole(t);
-  await runReporter(new Reporter({ dryRun: true, totalTimeout: '2m' }), scenario());
-  assert.ok(out.warn.some((l) => l.includes('totalTimeout must be a positive number')));
+test('invalid options stop the run at startup, in the constructor', () => {
+  assert.throws(() => new Reporter({ totalTimeout: '2m' }), /invalid option: totalTimeout must be a positive number/);
+  assert.throws(() => new Reporter({ requestTimeout: 0 }), /requestTimeout must be a positive number/);
+  assert.throws(() => new Reporter({ screenshots: 'some' }), /screenshots must be 'all', 'failed' or 'none'/);
+  assert.throws(() => new Reporter({ keyPattern: '^A-\\d+|^B-\\d+' }), /keyPattern must not contain/);
+  assert.throws(() => new Reporter({ projects: 'PROJ' }), /projects must be an array/);
+  assert.throws(() => new Reporter({ baseUrl: 'https://u:hunter22@jira.example.com' }), (e) => !e.message.includes('hunter22'));
 });
 
 test('a comment over the size limit is cut to fit, and dropped rows upload nothing', async (t) => {
@@ -641,4 +653,26 @@ test('when the last attempt was interrupted, the error comes from the failed att
   assert.match(body, /\*FAIL\*\{color\}: 0 of 1 test passed, 1 failed/);
   assert.ok(body.includes('|(x) failed (last attempt interrupted)|'));
   assert.ok(body.includes('{code}\nthe real failure\n{code}'));
+});
+
+test('the Run line uses the run start time Playwright reports', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })], { startTime: new Date('2026-03-04T05:06:07.890Z') });
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(body.includes('Run: 2026-03-04T05:06:07Z, took 5.0s'));
+});
+
+test('a dry run empties the issue folder first', async (t) => {
+  captureConsole(t);
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'PROJ-123'));
+  fs.writeFileSync(path.join(dir, 'PROJ-123', 'old-run-1.png'), PNG);
+  fs.writeFileSync(path.join(dir, 'keep-me.txt'), 'not ours');
+  await runReporter(new Reporter({ dryRun: true, outputDir: dir }), scenario());
+  const files = fs.readdirSync(path.join(dir, 'PROJ-123'));
+  assert.ok(!files.includes('old-run-1.png'));
+  assert.ok(files.includes('comment.txt'));
+  assert.ok(fs.existsSync(path.join(dir, 'keep-me.txt')), 'only the issue folder is cleared');
 });
