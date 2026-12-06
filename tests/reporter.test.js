@@ -880,6 +880,19 @@ test('expectedShards from JIRA_EXPECTED_SHARDS, and a merge whose report count c
   assert.throws(() => new Reporter({ expectedShards: 0 }), /expectedShards must be a whole number of 1 or more/);
 });
 
+test('commentInShards: false sends nothing from a shard, so the merge step posts the only comment', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const reporter = () => new Reporter({ baseUrl: jira.url, commentInShards: false });
+  await runReporter(reporter(), scenario(), { shard: { current: 2, total: 3 } });
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.log.some((l) => l.includes('commentInShards: false') && l.includes('nothing is sent')));
+  // The merge step (no shard) comments as usual.
+  await runReporter(reporter(), scenario());
+  assert.deepEqual(jira.requests.filter((r) => r.path.endsWith('/comment')).map((r) => r.key), ['PROJ-123', 'PROJ-200']);
+  assert.throws(() => new Reporter({ commentInShards: 'no' }), /commentInShards must be true or false/);
+});
+
 test('a test that failed every retry shows the attempt count', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);

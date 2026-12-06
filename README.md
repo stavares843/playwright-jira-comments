@@ -138,6 +138,7 @@ found after the tests.
 | `imageWidth` | none | Embed images at this width (`!file.png\|width=600!`) instead of as thumbnails. |
 | `maxErrorLength` | `3000` | Longer error messages are cut, with a note saying how much. |
 | `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. Cut to 2,000 characters at a line break. |
+| `commentInShards` | `true` | Post comments when running inside one shard (`--shard=1/3`). Set `false` when the reporter also runs in the merge-reports step, so each issue gets one comment. See [Sharding](#sharding). |
 | `expectedShards` | none (`JIRA_EXPECTED_SHARDS`) | In the merge-reports step, the number of shard reports that should be merged. When fewer (or more) were merged, issues are not transitioned or reassigned. See [A missing shard report](#a-missing-shard-report). |
 | `runUrl` | GitHub Actions run URL | A link to the CI run, shown in the comment. Detected on GitHub Actions. |
 | `dryRun` | `false` (`JIRA_DRY_RUN`) | Write the comments to disk and call nothing. |
@@ -323,6 +324,16 @@ npx playwright merge-reports --config merge.config.js ./all-blob-reports
 If the reporter does run inside a shard (`--shard=1/3`), it still posts its
 comments, but it never transitions or reassigns an issue there, and it prints a
 note saying so.
+
+Running it in both places (one `playwright.config.js` for the shards and the
+merge, say) posts each comment twice: once from the shard that ran the test
+and once from the merge step. Set `commentInShards: false` and the reporter
+sends nothing from inside a shard, so the merge step's comment is the only
+one:
+
+```js
+['playwright-jira-comments', { commentInShards: false }]
+```
 
 ### A missing shard report
 

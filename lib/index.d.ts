@@ -38,6 +38,12 @@ declare namespace JiraCommentsReporter {
      * Falls back to JIRA_EXPECTED_SHARDS.
      */
     expectedShards?: number;
+    /**
+     * Post comments when running inside one shard (--shard=1/3). Set false when
+     * the reporter also runs in the merge-reports step, so each issue gets one
+     * comment, not one per shard plus one from the merge. Default true.
+     */
+    commentInShards?: boolean;
     /** Link to the CI run. Detected on GitHub Actions. */
     runUrl?: string;
     /** Write comments to disk and call nothing. Falls back to JIRA_DRY_RUN. */
