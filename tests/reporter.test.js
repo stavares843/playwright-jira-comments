@@ -619,3 +619,26 @@ test('a shard comments but never transitions or reassigns, and says why', async 
   await runReporter(new Reporter({ baseUrl: jira2.url, transitions: { fail: '41' } }), scenario(), { shard: { current: 1, total: 1 } });
   assert.ok(jira2.requests.some((r) => r.path.endsWith('/transitions')));
 });
+
+test('a test that failed every retry shows the attempt count', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
+    makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'first' }] }, { status: 'timedOut', errors: [{ message: 'second' }] }, { status: 'failed', errors: [{ message: 'third' }] }] }),
+  ]);
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(body.includes('|(x) failed (all 3 attempts)|'));
+  assert.ok(body.includes('{code}\nthird\n{code}'), 'the error of the final attempt');
+});
+
+test('when the last attempt was interrupted, the error comes from the failed attempt before it', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
+    makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'the real failure' }] }, { status: 'interrupted', errors: [] }] }),
+  ], { status: 'interrupted' });
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.match(body, /\*FAIL\*\{color\}: 0 of 1 test passed, 1 failed/);
+  assert.ok(body.includes('|(x) failed (last attempt interrupted)|'));
+  assert.ok(body.includes('{code}\nthe real failure\n{code}'));
+});

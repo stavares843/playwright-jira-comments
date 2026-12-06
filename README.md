@@ -182,7 +182,10 @@ not a pass. Set `partialIsFail: false` to judge on passes and failures only.
 Playwright's own outcome decides each test, so a test that fails and then
 passes on retry counts as passed and is marked "flaky", and a `test.fail()` test
 that fails as expected counts as passed. When a test was retried, the comment
-shows the final attempt.
+shows the error and screenshots of the final attempt, and a test that failed
+every attempt is marked "failed (all 3 attempts)". An interrupted attempt is
+not evidence, so if the last attempt was interrupted, the comment shows the
+failed attempt before it and marks the row "last attempt interrupted".
 
 ### Tests that did not run
 
