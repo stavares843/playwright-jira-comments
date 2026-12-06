@@ -243,6 +243,33 @@ upload filename, source and size, the transition and the reassignment that
 would happen) and a copy of each screenshot under its upload name. Nothing is
 sent anywhere, and no credentials are needed.
 
+## Sharding
+
+Run this reporter only in the merge step, not in the shards. Each shard sees
+only its own tests, so an issue whose tests are spread over several shards
+would get one comment per shard, each judged on part of the evidence.
+
+```js
+// playwright.config.js: the shards write blob reports
+reporter: process.env.CI ? [['blob']] : [['list']],
+```
+
+```js
+// merge.config.js: used only by merge-reports
+module.exports = {
+  testDir: 'tests',
+  reporter: [['playwright-jira-comments', { transitions: { pass: 'Ready for Release', fail: 'To Do' } }]],
+};
+```
+
+```sh
+npx playwright merge-reports --config merge.config.js ./all-blob-reports
+```
+
+If the reporter does run inside a shard (`--shard=1/3`), it still posts its
+comments, but it never transitions or reassigns an issue there, and it prints a
+note saying so.
+
 ## When Jira is down
 
 The reporter never fails your test run because of Jira. A wrong URL, a network
@@ -277,9 +304,6 @@ marked failed when anything sent to Jira fails.
   and old comments and attachments are never edited or deleted.
 - When the same Playwright run uses several projects (browsers), each project's
   test is its own row, prefixed with the project name.
-- With sharding, each shard runs its own reporter and posts its own comment, for
-  the tests it ran. Use the reporter in a merge step
-  (`npx playwright merge-reports`) to get one comment for the whole run.
 - Images larger than your Jira site's attachment limit are rejected by Jira and
   reported as a warning.
 

@@ -106,3 +106,12 @@ test('real Playwright --max-failures: an issue whose tests did not run gets noth
   const posted = jira.requests.filter((r) => r.key === 'PROJ-123' && r.method === 'POST' && r.path.endsWith('/transitions'));
   assert.deepEqual(posted.map((r) => JSON.parse(r.body.toString())), [{ transition: { id: '41' } }]);
 });
+
+test('real Playwright --shard: comments are posted, nothing is transitioned', { timeout: 180_000 }, async (t) => {
+  const { jira, env } = await setup(t);
+  const { code, output } = await runPlaywright(env, ['--shard=1/2']);
+  assert.equal(code, 1, output);
+  assert.match(output, /running in shard 1 of 2/);
+  assert.deepEqual(jira.requests.filter((r) => r.path.endsWith('/comment')).map((r) => r.key).sort(), ['PROJ-123', 'PROJ-200']);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/transitions')).length, 0);
+});

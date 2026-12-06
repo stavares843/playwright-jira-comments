@@ -564,3 +564,22 @@ test('an annotation that is prose, not a key list, is a warning and links nothin
   assert.equal(jira.requests.length, 0);
   assert.ok(out.warn.some((l) => l.includes('not a list of issue keys') && l.includes('Uses UTF-8')));
 });
+
+test('a shard comments but never transitions or reassigns, and says why', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(
+    new Reporter({ baseUrl: jira.url, transitions: { pass: '31', fail: '41' }, assignOnFail: { accountId: 'x' } }),
+    scenario(),
+    { shard: { current: 2, total: 3 } },
+  );
+  assert.deepEqual(jira.requests.filter((r) => !r.path.endsWith('/attachments')).map((r) => `${r.key} ${r.path.split('/').pop()}`), ['PROJ-123 comment', 'PROJ-200 comment']);
+  assert.ok(out.log.some((l) => l.includes('running in shard 2 of 3') && l.includes('merge-reports')));
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(body.includes('this is shard 2 of 3'));
+
+  // shard 1 of 1 is the whole run
+  const jira2 = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira2.url, transitions: { fail: '41' } }), scenario(), { shard: { current: 1, total: 1 } });
+  assert.ok(jira2.requests.some((r) => r.path.endsWith('/transitions')));
+});
