@@ -1,7 +1,7 @@
 import { DEFAULT_KEY_PATTERN, compileKeyMatchers } from './keys';
 import type { Config, Env, Options } from './types';
 
-const DEFAULTS: Record<string, unknown> = {
+const DEFAULTS = {
   keyPattern: DEFAULT_KEY_PATTERN,
   annotationType: 'jira',
   partialIsFail: true,
@@ -18,7 +18,7 @@ const DEFAULTS: Record<string, unknown> = {
   retryBaseDelay: 1000,
   attachments: 'append',
   commentInShards: true,
-};
+} satisfies Config;
 
 // Playwright copies reporter options into the JSON and blob reports that CI uploads,
 // so credentials are read from the environment only.
@@ -103,32 +103,41 @@ export function resolveCredentials(env: Env): ({ credentials: Credentials } | { 
   return { error: NO_CREDENTIALS, notes };
 }
 
+const SCREENSHOTS: readonly unknown[] = ['all', 'failed', 'none'];
+const ATTACHMENTS: readonly unknown[] = ['append', 'replace'];
+
+function isWholeAtLeastOne(v: unknown): boolean {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1;
+}
+
 /** Throw on the first option with a value of the wrong kind. Undefined values are skipped. */
 function checkValues(options: object): void {
-  const o = options as Record<string, any>;
-  if (o.screenshots !== undefined && !['all', 'failed', 'none'].includes(o.screenshots)) {
+  const o = options as Record<string, unknown>;
+  if (o.screenshots !== undefined && !SCREENSHOTS.includes(o.screenshots)) {
     throw new Error(`screenshots must be 'all', 'failed' or 'none', got ${JSON.stringify(o.screenshots)}`);
   }
-  if (o.attachments !== undefined && !['append', 'replace'].includes(o.attachments)) {
+  if (o.attachments !== undefined && !ATTACHMENTS.includes(o.attachments)) {
     throw new Error(`attachments must be 'append' or 'replace', got ${JSON.stringify(o.attachments)}`);
   }
   for (const k of ['requestTimeout', 'totalTimeout']) {
-    if (o[k] !== undefined && !(typeof o[k] === 'number' && o[k] > 0)) {
-      throw new Error(`${k} must be a positive number of milliseconds, got ${JSON.stringify(o[k])}`);
+    const v = o[k];
+    if (v !== undefined && !(typeof v === 'number' && v > 0)) {
+      throw new Error(`${k} must be a positive number of milliseconds, got ${JSON.stringify(v)}`);
     }
   }
   if (o.commentInShards !== undefined && typeof o.commentInShards !== 'boolean') {
     throw new Error(`commentInShards must be true or false, got ${JSON.stringify(o.commentInShards)}`);
   }
-  if (o.expectedShards !== undefined && !(Number.isInteger(o.expectedShards) && o.expectedShards >= 1)) {
+  if (o.expectedShards !== undefined && !isWholeAtLeastOne(o.expectedShards)) {
     throw new Error(`expectedShards must be a whole number of 1 or more, got ${JSON.stringify(o.expectedShards)}`);
   }
-  if (o.maxAttempts !== undefined && !(Number.isInteger(o.maxAttempts) && o.maxAttempts >= 1)) {
+  if (o.maxAttempts !== undefined && !isWholeAtLeastOne(o.maxAttempts)) {
     throw new Error(`maxAttempts must be a whole number of 1 or more, got ${JSON.stringify(o.maxAttempts)}`);
   }
   for (const k of ['maxRetryWait', 'retryBaseDelay']) {
-    if (o[k] !== undefined && !(typeof o[k] === 'number' && o[k] >= 0)) {
-      throw new Error(`${k} must be a number of milliseconds, 0 or more, got ${JSON.stringify(o[k])}`);
+    const v = o[k];
+    if (v !== undefined && !(typeof v === 'number' && v >= 0)) {
+      throw new Error(`${k} must be a number of milliseconds, 0 or more, got ${JSON.stringify(v)}`);
     }
   }
 }
@@ -142,7 +151,7 @@ export function validateOptions(options: Options = {}): void {
 
 /** Options over environment over defaults; credentials come only from the environment. */
 export function resolveConfig(options: Options = {}, env: Env = process.env): Config {
-  const fromEnv: Record<string, unknown> = {
+  const fromEnv: Options = {
     baseUrl: env.JIRA_BASE_URL,
     dryRun: envFlag(env.JIRA_DRY_RUN),
     runUrl: githubRunUrl(env),
@@ -151,15 +160,15 @@ export function resolveConfig(options: Options = {}, env: Env = process.env): Co
       : Number(env.JIRA_EXPECTED_SHARDS),
   };
 
-  const config: Record<string, any> = { ...DEFAULTS };
-  for (const source of [fromEnv, options as Record<string, unknown>]) {
-    for (const [k, v] of Object.entries(source)) {
-      if (v !== undefined && !SECRET_OPTIONS.includes(k)) config[k] = v;
-    }
-  }
+  const config: Config = { ...DEFAULTS, ...setOptions(fromEnv), ...setOptions(options) };
 
   if (config.baseUrl !== undefined) config.baseUrl = checkBaseUrl(config.baseUrl);
 
   checkValues(config);
-  return config as Config;
+  return config;
+}
+
+/** The options that have a value, leaving out the secret ones. */
+function setOptions(source: Options): Options {
+  return Object.fromEntries(Object.entries(source).filter(([k, v]) => v !== undefined && !SECRET_OPTIONS.includes(k)));
 }

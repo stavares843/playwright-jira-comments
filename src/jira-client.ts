@@ -1,4 +1,5 @@
 import { redact } from './config';
+import { messageOf } from './errors';
 import type { Credentials } from './config';
 
 export class JiraError extends Error {
@@ -81,14 +82,15 @@ export class JiraClient {
   }
 
   /** Send one call, retrying a 429 or 5xx answer; returns the parsed body. */
-  async request(method: string, path: string, options: SendOptions = {}): Promise<any> {
+  async request<T = unknown>(method: string, path: string, options: SendOptions = {}): Promise<T> {
     const { breaker = true } = options;
     let waited = 0;
     for (let attempt = 1; ; attempt++) {
       const outcome = await this.send(method, path, options);
-      if (!outcome.error) return outcome.data;
+      // The parsed JSON of a successful answer, in the shape the caller expects.
+      if (!outcome.error) return outcome.data as T;
       const { error, retryAfter } = outcome;
-      const retryable = error.status === 429 || (error.status as number) >= 500;
+      const retryable = error.status !== undefined && (error.status === 429 || error.status >= 500);
       if (!retryable) throw error;
 
       let wait = retryAfter !== undefined ? retryAfter : this.retryBaseDelay * 2 ** (attempt - 1);
@@ -112,7 +114,7 @@ export class JiraClient {
   }
 
   /** One HTTP call: { data }, or { error, retryAfter } for an error answer; throws when there is no answer. */
-  async send(method: string, path: string, { json, body, headers = {}, breaker = true }: SendOptions = {}): Promise<{ data?: any; error?: undefined } | { error: JiraError; retryAfter: number | undefined; data?: undefined }> {
+  async send(method: string, path: string, { json, body, headers = {}, breaker = true }: SendOptions = {}): Promise<{ data?: unknown; error?: undefined } | { error: JiraError; retryAfter: number | undefined; data?: undefined }> {
     if (this.stopped) {
       throw new JiraError(`${method} ${path} not sent: Jira calls stopped after an earlier problem (${this.stopped})`);
     }
@@ -146,12 +148,12 @@ export class JiraClient {
       res = await fetch(url, init);
       text = await res.text();
       this.slowest = Math.max(this.slowest, Date.now() - started);
-    } catch (err: any) {
+    } catch (err: unknown) {
       let reason: string;
       if (controller.signal.aborted) {
         reason = byDeadline ? 'totalTimeout reached' : `no answer within requestTimeout (${this.requestTimeout}ms)`;
       } else {
-        reason = err && err.cause ? `${err.message} (${err.cause.code || err.cause.message})` : String(err && err.message);
+        reason = fetchFailure(err);
       }
       reason = redact(reason);
       if (byDeadline && controller.signal.aborted) this.stop('totalTimeout reached');
@@ -161,15 +163,16 @@ export class JiraClient {
       clearTimeout(timer);
     }
 
-    let data: any = text;
+    let data: unknown = text;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
       // not JSON; keep the text for the error message
     }
     if (!res.ok) {
-      const detail = data && typeof data === 'object'
-        ? [...(data.errorMessages || []), ...Object.values(data.errors || {})].join('; ')
+      const errorBody = data && typeof data === 'object' ? data as { errorMessages?: unknown[]; errors?: Record<string, unknown> } : undefined;
+      const detail = errorBody
+        ? [...(errorBody.errorMessages || []), ...Object.values(errorBody.errors || {})].join('; ')
         : redact(String(text).slice(0, 300));
       const message = `${method} ${path} returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`;
       return {
@@ -185,49 +188,55 @@ export class JiraClient {
   }
 
   /** Upload one file. A failed upload never opens the breaker; the comment after it decides. */
-  addAttachment(key: string, { filename, contentType, data }: { filename: string; contentType?: string; data: Uint8Array | string }): Promise<any> {
+  async addAttachment(key: string, { filename, contentType, data }: { filename: string; contentType?: string; data: Uint8Array | string }): Promise<void> {
     const form = new FormData();
     form.append('file', new Blob([data as BlobPart], { type: contentType || 'application/octet-stream' }), filename);
-    return this.request('POST', this.issuePath(key, 'attachments'), {
+    await this.request('POST', this.issuePath(key, 'attachments'), {
       body: form,
       headers: { 'X-Atlassian-Token': 'no-check' },
       breaker: false,
     });
   }
 
-  addComment(key: string, body: string): Promise<any> {
-    return this.request('POST', this.issuePath(key, 'comment'), { json: { body } });
+  async addComment(key: string, body: string): Promise<void> {
+    await this.request('POST', this.issuePath(key, 'comment'), { json: { body } });
   }
 
   /** The name of the issue's current status. */
   async getStatus(key: string): Promise<string | undefined> {
-    const data = await this.request('GET', `${this.issuePath(key)}?fields=status`);
+    const data = await this.request<{ fields?: { status?: { name?: unknown } } } | null>('GET', `${this.issuePath(key)}?fields=status`);
     return data && data.fields && data.fields.status ? String(data.fields.status.name) : undefined;
   }
 
   /** The issue's attachments, as [{ id, filename }]. */
   async getAttachments(key: string): Promise<{ id: string | number; filename?: string }[]> {
-    const data = await this.request('GET', `${this.issuePath(key)}?fields=attachment`);
+    const data = await this.request<{ fields?: { attachment?: { id: string | number; filename?: string }[] } } | null>('GET', `${this.issuePath(key)}?fields=attachment`);
     return (data && data.fields && data.fields.attachment) || [];
   }
 
-  deleteAttachment(id: string | number): Promise<any> {
-    return this.request('DELETE', `/rest/api/2/attachment/${encodeURIComponent(String(id))}`);
+  async deleteAttachment(id: string | number): Promise<void> {
+    await this.request('DELETE', `/rest/api/2/attachment/${encodeURIComponent(String(id))}`);
   }
 
   async getTransitions(key: string): Promise<JiraTransition[]> {
-    const data = await this.request('GET', this.issuePath(key, 'transitions'));
+    const data = await this.request<{ transitions?: JiraTransition[] } | null>('GET', this.issuePath(key, 'transitions'));
     return (data && data.transitions) || [];
   }
 
-  doTransition(key: string, id: string | number): Promise<any> {
-    return this.request('POST', this.issuePath(key, 'transitions'), { json: { transition: { id: String(id) } } });
+  async doTransition(key: string, id: string | number): Promise<void> {
+    await this.request('POST', this.issuePath(key, 'transitions'), { json: { transition: { id: String(id) } } });
   }
 
   /** assignee is { accountId } on Cloud or { name } on Server/Data Center. */
-  assign(key: string, assignee: { accountId: string } | { name: string }): Promise<any> {
-    return this.request('PUT', this.issuePath(key, 'assignee'), { json: assignee });
+  async assign(key: string, assignee: { accountId: string } | { name: string }): Promise<void> {
+    await this.request('PUT', this.issuePath(key, 'assignee'), { json: assignee });
   }
+}
+
+/** A fetch that got no answer: its message, and the network cause when there is one. */
+function fetchFailure(err: unknown): string {
+  const cause = err instanceof Error ? err.cause as { code?: string; message?: string } | undefined : undefined;
+  return cause ? `${messageOf(err)} (${cause.code || cause.message})` : messageOf(err);
 }
 
 /** Milliseconds from a Retry-After of seconds or an HTTP date; undefined when not understood. */

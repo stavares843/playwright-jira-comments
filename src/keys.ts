@@ -1,3 +1,5 @@
+import { messageOf } from './errors';
+
 export const DEFAULT_KEY_PATTERN = /[A-Z][A-Z0-9_]+-\d+/;
 
 interface KeyMatchers {
@@ -57,8 +59,8 @@ function keySource(pattern: unknown): { src: string; flags: string } {
   // Fail here, with a clear message, if the pattern does not compile.
   try {
     new RegExp(src, flags);
-  } catch (err: any) {
-    throw new Error(`keyPattern is not a valid regular expression: ${err.message}`);
+  } catch (err: unknown) {
+    throw new Error(`keyPattern is not a valid regular expression: ${messageOf(err)}`);
   }
   return { src, flags };
 }

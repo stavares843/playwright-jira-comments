@@ -8,7 +8,8 @@ import { compileKeyMatchers, issueKeysForTest, authoredTitles } from './keys';
 import type { KeyedTest } from './keys';
 import { fitComment, stripAnsi, SHOT_REASONS } from './markup';
 import type { CommentOptions, CommentTest, Omitted, Screenshot } from './markup';
-import { JiraClient, findTransition, isTransitionId, sameName } from './jira-client';
+import { JiraClient, JiraError, findTransition, isTransitionId, sameName } from './jira-client';
+import { messageOf } from './errors';
 import type * as T from './types';
 
 interface PwAttachment {
@@ -174,8 +175,8 @@ class JiraCommentsReporter implements Reporter {
   constructor(options: T.Options = {}) {
     try {
       validateOptions(options);
-    } catch (err: any) {
-      throw new Error(`[${NAME}] invalid option: ${redact(err.message)}`);
+    } catch (err: unknown) {
+      throw new Error(`[${NAME}] invalid option: ${redact(messageOf(err))}`);
     }
     this.options = options;
     this.rootSuite = undefined;
@@ -213,8 +214,8 @@ class JiraCommentsReporter implements Reporter {
     let config: T.Config;
     try {
       config = resolveConfig(this.options);
-    } catch (err: any) {
-      this.warn(`invalid configuration: ${err.message}`);
+    } catch (err: unknown) {
+      this.warn(`invalid configuration: ${messageOf(err)}`);
       return this.options.failOnJiraError ? { status: 'failed' } : undefined;
     }
 
@@ -226,9 +227,9 @@ class JiraCommentsReporter implements Reporter {
     const problems: string[] = [];
     try {
       await this.report(config, fullResult, problems);
-    } catch (err: any) {
-      problems.push(err.message);
-      this.warn(`could not report to Jira: ${err.message}`);
+    } catch (err: unknown) {
+      problems.push(messageOf(err));
+      this.warn(`could not report to Jira: ${messageOf(err)}`);
     }
 
     if (problems.length && config.failOnJiraError) {
@@ -336,9 +337,9 @@ class JiraCommentsReporter implements Reporter {
         } else {
           await this.reportIssue(client!, config, fullResult, key, entries, runId, problems, callsLeft);
         }
-      } catch (err: any) {
-        problems.push(`${key}: ${err.message}`);
-        this.warn(`${key}: ${err.message}`);
+      } catch (err: unknown) {
+        problems.push(`${key}: ${messageOf(err)}`);
+        this.warn(`${key}: ${messageOf(err)}`);
       }
     }
   }
@@ -542,13 +543,13 @@ class JiraCommentsReporter implements Reporter {
         const data = await readShot(shot);
         await client.addAttachment(key, { filename: shot.uploadAs, contentType: shot.contentType, data });
         uploaded++;
-      } catch (err: any) {
+      } catch (err: unknown) {
         // Only the deadline stops calls after an upload, and then the comment cannot go either.
         if (client.stopped) throw err;
         // A note replaces the image; with no answer at all, the comment finds out whether Jira is down.
-        note(`screenshot "${shot.name}" was not uploaded: ${err.message}`);
+        note(`screenshot "${shot.name}" was not uploaded: ${messageOf(err)}`);
         shot.filename = undefined;
-        if (err.noAnswer) {
+        if (err instanceof JiraError && err.noAnswer) {
           shot.reason = SHOT_REASONS.unreachable;
           skipRest = SHOT_REASONS.unreachable;
         }
@@ -570,9 +571,9 @@ class JiraCommentsReporter implements Reporter {
     if (wanted !== undefined) {
       try {
         done.push(await this.transition(client, key, wanted));
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (client.stopped) throw err;
-        note(`transition failed: ${err.message}`);
+        note(`transition failed: ${messageOf(err)}`);
       }
     }
 
@@ -584,9 +585,9 @@ class JiraCommentsReporter implements Reporter {
       try {
         await client.assign(key, config.assignOnFail!);
         done.push('reassigned');
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (client.stopped) throw err;
-        note(`reassign failed: ${err.message}`);
+        note(`reassign failed: ${messageOf(err)}`);
       }
     }
 
@@ -598,9 +599,9 @@ class JiraCommentsReporter implements Reporter {
     let existing: { id: string | number; filename?: string }[];
     try {
       existing = await client.getAttachments(key);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (client.stopped) throw err;
-      note(`old screenshots were not removed: ${err.message}`);
+      note(`old screenshots were not removed: ${messageOf(err)}`);
       return 0;
     }
     let removed = 0;
@@ -610,9 +611,9 @@ class JiraCommentsReporter implements Reporter {
       try {
         await client.deleteAttachment(a.id);
         removed++;
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (client.stopped) throw err;
-        note(`old screenshot "${name}" was not removed: ${err.message}`);
+        note(`old screenshot "${name}" was not removed: ${messageOf(err)}`);
       }
     }
     return removed;
@@ -637,8 +638,8 @@ class JiraCommentsReporter implements Reporter {
         const data = await readShot(shot);
         await fs.promises.writeFile(path.join(dir, shot.uploadAs), data);
         attachments.push({ filename: shot.uploadAs, name: shot.name, contentType: shot.contentType, source: shot.path || null, size: data.length });
-      } catch (err: any) {
-        this.warn(`${key}: screenshot "${shot.name}" could not be read: ${err.message}`);
+      } catch (err: unknown) {
+        this.warn(`${key}: screenshot "${shot.name}" could not be read: ${messageOf(err)}`);
         shot.filename = undefined;
       }
     }
