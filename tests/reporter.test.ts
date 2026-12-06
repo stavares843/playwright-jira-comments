@@ -559,6 +559,19 @@ test('secrets in error messages and titles are masked in the comment, posted or 
   assert.ok(written.includes('Bearer ***'));
 });
 
+test('a Bearer header, the base64 email:token and an ATATT token are masked in the posted comment', async (t) => {
+  captureConsole(t);
+  setEnv(t, { JIRA_EMAIL: 'qa@example.com', JIRA_API_TOKEN: 'tok-SECRET-123', JIRA_PAT: undefined });
+  const basic = Buffer.from('qa@example.com:tok-SECRET-123').toString('base64');
+  const atatt = `ATATT${'A1b2'.repeat(8)}`;
+  const message = `Error: 401 for Authorization: Bearer eyJhbGciOi.payload.sig, header ${basic}, key ${atatt}`;
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message }] }] })]);
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
+  for (const secret of ['eyJhbGciOi', basic, atatt, 'tok-SECRET-123']) assert.ok(!body.includes(secret), body);
+  assert.ok(body.includes('Bearer ***') && body.includes('header ***') && body.includes('key ***'), body);
+});
+
 test('an http:// baseUrl to another host is a warning; loopback is not', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);

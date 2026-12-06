@@ -456,8 +456,9 @@ build, and runs them with `node --test`. The tests talk to a local mock Jira
 only, never to a real site.
 
 `src/mask.ts` is shared with
-[stale-skips](https://github.com/stavares843/stale-skips). Change it there
-first and copy it here as is, so the two tools mask the same things.
+[stale-skips](https://github.com/stavares843/stale-skips), along with its
+table of cases in `tests/mask-table.test.ts`. Change them there first and copy
+them here as is, so the two tools mask the same things.
 
 ## License
 
