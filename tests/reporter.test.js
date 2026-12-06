@@ -1,0 +1,347 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+
+const Reporter = require('../lib/index');
+const { startMockJira, parseMultipart } = require('./helpers/mock-jira');
+const { makeTest, runReporter, PNG } = require('./helpers/fake-playwright');
+
+const AUTH = { email: 'qa@example.com', apiToken: 'secret-token' };
+
+// Keep reporter output out of the test log, and let tests read it.
+function captureConsole(t) {
+  const lines = { log: [], warn: [] };
+  t.mock.method(console, 'log', (...a) => lines.log.push(a.join(' ')));
+  t.mock.method(console, 'warn', (...a) => lines.warn.push(a.join(' ')));
+  return lines;
+}
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'pw-jira-comments-'));
+}
+
+function scenario() {
+  return [
+    makeTest({
+      title: 'pays with card',
+      describes: ['checkout'],
+      annotations: [{ type: 'jira', description: 'PROJ-123' }],
+      results: [{ status: 'passed', duration: 1200, attachments: [{ name: 'screenshot', contentType: 'image/png', body: PNG }] }],
+    }),
+    makeTest({
+      title: 'rejects an expired card [PROJ-123]',
+      describes: ['checkout'],
+      line: 22,
+      results: [{
+        status: 'failed',
+        duration: 3400,
+        errors: [{ message: '\u001b[31mError: expect(locator).toHaveText(expected)\u001b[39m\n\nExpected: "Card | expired"\nReceived: "{code}"' }],
+        attachments: [
+          { name: 'screenshot', contentType: 'image/png', body: PNG },
+          { name: 'trace', contentType: 'application/zip', path: '/does/not/matter.zip' },
+        ],
+      }],
+    }),
+    makeTest({ title: 'shows receipt @PROJ-200' }),
+  ];
+}
+
+async function withMock(t, options) {
+  const jira = await startMockJira(options);
+  t.after(() => jira.close());
+  return jira;
+}
+
+test('uploads screenshots as multipart with the no-check header and Basic auth', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+
+  const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
+  assert.equal(uploads.length, 2, 'two images; the zip trace is not uploaded');
+  for (const r of uploads) {
+    assert.equal(r.method, 'POST');
+    assert.equal(r.key, 'PROJ-123');
+    assert.equal(r.headers['x-atlassian-token'], 'no-check');
+    assert.equal(r.headers.authorization, `Basic ${Buffer.from('qa@example.com:secret-token').toString('base64')}`);
+    assert.match(r.headers['content-type'], /^multipart\/form-data; boundary=/);
+
+    const parts = parseMultipart(r.headers['content-type'], r.body);
+    assert.equal(parts.length, 1);
+    assert.equal(parts[0].name, 'file');
+    assert.match(parts[0].filename, /^[a-z0-9-]+-[a-z0-9]+-\d\.png$/);
+    assert.equal(parts[0].headers['content-type'], 'image/png');
+    assert.deepEqual(parts[0].data, PNG);
+  }
+  const names = uploads.map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
+  assert.equal(new Set(names).size, 2);
+});
+
+test('posts one comment per issue, after the uploads, embedding the uploaded files', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+
+  const comments = jira.requests.filter((r) => r.path.endsWith('/comment'));
+  assert.deepEqual(comments.map((r) => r.key).sort(), ['PROJ-123', 'PROJ-200']);
+
+  const order = jira.requests.filter((r) => r.key === 'PROJ-123').map((r) => r.path.split('/').pop());
+  assert.deepEqual(order, ['attachments', 'attachments', 'comment']);
+
+  const c = comments.find((r) => r.key === 'PROJ-123');
+  assert.equal(c.headers['content-type'], 'application/json');
+  const body = JSON.parse(c.body.toString('utf8')).body;
+
+  const uploaded = jira.requests
+    .filter((r) => r.path.endsWith('/attachments'))
+    .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
+  for (const f of uploaded) assert.ok(body.includes(`!${f}|thumbnail!`), `comment embeds ${f}`);
+
+  assert.match(body, /^h3\. Playwright results\n\(x\) \{color:#de350b\}\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
+  assert.ok(body.includes('|checkout › pays with card|(/) passed|1.2s|'));
+  assert.ok(body.includes('|checkout › rejects an expired card \\[PROJ\\-123\\]|(x) failed|3.4s|'));
+  assert.ok(body.includes('{code}\nError: expect(locator).toHaveText(expected)\n\nExpected: "Card | expired"\nReceived: "{​code}"\n{code}'));
+  assert.ok(!body.includes('\u001b'), 'ANSI codes are stripped');
+  assert.ok(body.includes('{{checkout.spec.ts:22}}'));
+
+  const pass = JSON.parse(comments.find((r) => r.key === 'PROJ-200').body.toString('utf8')).body;
+  assert.match(pass, /\*PASS\*\{color\}: 1 of 1 test passed/);
+});
+
+test('re-runs use new filenames, so attachments never collide', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  const names = jira.requests
+    .filter((r) => r.path.endsWith('/attachments'))
+    .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
+  assert.equal(names.length, 4);
+  assert.equal(new Set(names).size, 4);
+});
+
+test('a skipped test makes the issue FAIL by default, and not with partialIsFail: false', async (t) => {
+  captureConsole(t);
+  const tests = () => [
+    makeTest({ title: 'a @PROJ-1' }),
+    makeTest({ title: 'b @PROJ-1', results: [{ status: 'skipped', duration: 0 }] }),
+  ];
+
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { pass: '31', fail: '41' } }), tests());
+  let body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.match(body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 0 failed, 1 skipped/);
+  assert.deepEqual(JSON.parse(jira.requests.at(-1).body.toString()), { transition: { id: '41' } });
+
+  const jira2 = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira2.url, ...AUTH, partialIsFail: false, transitions: { pass: '31', fail: '41' } }), tests());
+  body = JSON.parse(jira2.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.match(body, /\*PASS\*/);
+  assert.deepEqual(JSON.parse(jira2.requests.at(-1).body.toString()), { transition: { id: '31' } });
+});
+
+test('a test retried into a pass counts as passed and is marked flaky', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), [
+    makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'boom' }] }, { status: 'passed' }] }),
+  ]);
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.match(body, /\*PASS\*\{color\}: 1 of 1 test passed, 0 failed, 0 skipped, 1 flaky/);
+  assert.ok(body.includes('passed (flaky, 1 retry)'));
+});
+
+test('transitions by name: looks up the id, then posts it', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(
+    new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { pass: 'Passed QA', fail: 'to do' } }),
+    scenario(),
+  );
+  const forIssue = (key) => jira.requests.filter((r) => r.key === key && r.path.endsWith('/transitions'));
+
+  const fail = forIssue('PROJ-123');
+  assert.deepEqual(fail.map((r) => r.method), ['GET', 'POST']);
+  assert.deepEqual(JSON.parse(fail[1].body.toString()), { transition: { id: '41' } }, 'matched by target status name');
+
+  const pass = forIssue('PROJ-200');
+  assert.deepEqual(JSON.parse(pass[1].body.toString()), { transition: { id: '31' } });
+});
+
+test('transitions by id skip the lookup', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { fail: 41 } }), scenario());
+  const tr = jira.requests.filter((r) => r.path.endsWith('/transitions'));
+  assert.deepEqual(tr.map((r) => `${r.method} ${r.key}`), ['POST PROJ-123'], 'no transition for the passing issue, none configured');
+});
+
+test('an unknown transition name is a warning that lists what is available', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const result = await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, transitions: { fail: 'Rejected' } }), scenario());
+  assert.equal(result, undefined);
+  assert.ok(out.warn.some((l) => l.includes('no transition named "Rejected"') && l.includes('"Back to dev" (41)')));
+  assert.equal(jira.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/transitions')).length, 0);
+});
+
+test('reassigns a failing issue when assignOnFail is set', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, assignOnFail: { accountId: 'abc-123' } }), scenario());
+  const assigns = jira.requests.filter((r) => r.path.endsWith('/assignee'));
+  assert.deepEqual(assigns.map((r) => [r.method, r.key]), [['PUT', 'PROJ-123']]);
+  assert.deepEqual(JSON.parse(assigns[0].body.toString()), { accountId: 'abc-123' });
+});
+
+test('a personal access token is sent as a Bearer header', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, personalAccessToken: 'pat-xyz' }), [makeTest({ title: 'a @PROJ-1' })]);
+  assert.equal(jira.requests[0].headers.authorization, 'Bearer pat-xyz');
+});
+
+test('imageWidth, commentHeader as a function, and screenshots: failed', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({
+    baseUrl: jira.url,
+    ...AUTH,
+    imageWidth: 640,
+    screenshots: 'failed',
+    commentHeader: ({ key, verdict }) => `h2. Nightly run for ${key}: ${verdict}`,
+  }), scenario());
+  const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
+  assert.equal(uploads.length, 1, 'only the failing test screenshot');
+  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(body.startsWith('h2. Nightly run for PROJ-123: FAIL\n'));
+  assert.match(body, /!rejects-an-expired-card-proj-123-[a-z0-9]+-1\.png\|width=640!/);
+});
+
+test('a failed upload still posts the comment, with a note in place of the image', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { fail: { attachments: 500 } });
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario());
+  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(!body.includes('|thumbnail!'));
+  assert.ok(body.includes('_Screenshot "screenshot" could not be uploaded._'));
+  assert.ok(out.warn.some((l) => l.includes('HTTP 500')));
+});
+
+test('Jira errors are warnings by default and fatal with failOnJiraError', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { fail: { comment: 403 } });
+  assert.equal(await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), scenario()), undefined);
+  assert.ok(out.warn.some((l) => l.includes('PROJ-123') && l.includes('HTTP 403') && l.includes('mock comment failure')));
+  assert.deepEqual(
+    await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, failOnJiraError: true }), scenario()),
+    { status: 'failed' },
+  );
+});
+
+test('an unreachable Jira does not fail the run', async (t) => {
+  const out = captureConsole(t);
+  // grab a free port, then close it, so nothing is listening there
+  const port = await new Promise((resolve) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+  const reporter = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, ...AUTH, requestTimeout: 2000 });
+  assert.equal(await runReporter(reporter, scenario()), undefined);
+  assert.ok(out.warn.some((l) => l.includes('WARNING') && l.includes('PROJ-123') && l.includes('failed')));
+
+  const fatal = new Reporter({ baseUrl: `http://127.0.0.1:${port}`, ...AUTH, failOnJiraError: true });
+  assert.deepEqual(await runReporter(fatal, scenario()), { status: 'failed' });
+});
+
+test('missing baseUrl or credentials is a warning, not a crash', async (t) => {
+  const out = captureConsole(t);
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; });
+  for (const k of ['JIRA_BASE_URL', 'JIRA_EMAIL', 'JIRA_API_TOKEN', 'JIRA_PAT', 'JIRA_DRY_RUN']) delete process.env[k];
+
+  assert.equal(await runReporter(new Reporter({}), scenario()), undefined);
+  assert.equal(await runReporter(new Reporter({ baseUrl: 'https://example.atlassian.net' }), scenario()), undefined);
+  assert.ok(out.warn.some((l) => l.includes('no Jira baseUrl')));
+  assert.ok(out.warn.some((l) => l.includes('no Jira credentials')));
+});
+
+test('onlyOnCI sends nothing outside CI', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const saved = process.env.CI;
+  t.after(() => { if (saved === undefined) delete process.env.CI; else process.env.CI = saved; });
+
+  delete process.env.CI;
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, onlyOnCI: true }), scenario());
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.log.some((l) => l.includes('onlyOnCI')));
+
+  process.env.CI = 'true';
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, onlyOnCI: true }), scenario());
+  assert.ok(jira.requests.length > 0);
+});
+
+test('dry run writes the comment and attachment list and calls nothing', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  await runReporter(new Reporter({
+    baseUrl: jira.url,
+    ...AUTH,
+    dryRun: true,
+    outputDir: dir,
+    transitions: { pass: 'Passed QA', fail: 'To Do' },
+    assignOnFail: { accountId: 'abc-123' },
+  }), scenario());
+  assert.equal(jira.requests.length, 0);
+
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['PROJ-123', 'PROJ-200']);
+  const comment = fs.readFileSync(path.join(dir, 'PROJ-123', 'comment.txt'), 'utf8');
+  const list = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-123', 'attachments.json'), 'utf8'));
+  assert.equal(list.verdict, 'FAIL');
+  assert.equal(list.transition, 'To Do');
+  assert.deepEqual(list.assign, { accountId: 'abc-123' });
+  assert.equal(list.attachments.length, 2);
+  for (const a of list.attachments) {
+    assert.ok(comment.includes(`!${a.filename}|thumbnail!`));
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'PROJ-123', a.filename)), PNG);
+    assert.equal(a.size, PNG.length);
+  }
+
+  const pass = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-200', 'attachments.json'), 'utf8'));
+  assert.equal(pass.verdict, 'PASS');
+  assert.equal(pass.transition, 'Passed QA');
+  assert.equal(pass.assign, null);
+});
+
+test('screenshots attached by path are read from disk', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'test-failed-1.png');
+  fs.writeFileSync(file, PNG);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), [
+    makeTest({ title: 'a @PROJ-1', results: [{ status: 'passed', attachments: [{ name: 'screenshot', contentType: 'image/png', path: file }] }] }),
+  ]);
+  const up = jira.requests.find((r) => r.path.endsWith('/attachments'));
+  assert.deepEqual(parseMultipart(up.headers['content-type'], up.body)[0].data, PNG);
+});
+
+test('nothing is sent when no test is linked to an issue', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH }), [makeTest({ title: 'plain test' })]);
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.log.some((l) => l.includes('no tests are linked')));
+});
