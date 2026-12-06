@@ -1,0 +1,220 @@
+# playwright-jira-comments
+
+A Playwright reporter that posts your test results to the Jira issues they
+cover: one comment per issue, in Jira wiki markup, with a results table, the
+error for each failure and the screenshots shown inline.
+
+Tag a test with an issue key:
+
+```js
+test('applies a discount code', { annotation: { type: 'jira', description: 'PROJ-123' } }, async ({ page }) => {
+  // ...
+});
+```
+
+and at the end of the run PROJ-123 gets this comment:
+
+```
+h3. Playwright results
+(x) {color:#de350b}*FAIL*{color}: 1 of 2 tests passed, 1 failed, 0 skipped.
+Run: 2026-12-06T11:08:06Z, took 1.7s, [CI run|https://github.com/example/shop/actions/runs/123]
+
+||Test||Status||Duration||
+|checkout › shows the total|(/) passed|128ms|
+|checkout › applies a \{discount\} code|(x) failed|589ms|
+
+h4. (/) checkout › shows the total
+!shows-the-total-mxbqms2f1fcf-1.png|thumbnail!
+
+h4. (x) checkout › applies a \{discount\} code
+{{checkout.spec.js:10}}
+{code}
+Error: expect(locator).toHaveText(expected) failed
+
+Locator:  locator('#d')
+Expected: "10% off"
+Received: "no discount"
+{code}
+!applies-a-discount-code-mxbqms2f1fcf-2.png|thumbnail!
+```
+
+Jira renders that as a red FAIL line, a table with tick and cross icons, the
+error in a code panel and the screenshots as thumbnails you can click to open.
+The two `.png` files are uploaded to the issue as attachments first, so the
+image references resolve.
+
+## How it differs from the other Jira reporters
+
+Searching npm for Playwright and Jira finds these, and they solve a different
+problem:
+
+| Package | Where results go | What you need |
+| --- | --- | --- |
+| `playwright-xray` | Xray test executions | The Xray app, test case keys in titles |
+| `@xray-app/playwright-junit-reporter` | A JUnit XML file to import into Xray | The Xray app |
+| `playwright-zephyr` | Zephyr Scale test cycles | The Zephyr app |
+| `@allurereport/plugin-jira` | The Allure Report app inside Jira, through its webhook | Allure 3 and the Allure Report for Jira app |
+
+All of them feed a test management product. This one does not need one. It
+writes a plain comment on the plain issue a test is about (a story, a bug, a
+task), which is where a reviewer is already looking. The comment is proper
+wiki markup (a table, `{code}` blocks, escaped titles), and the screenshots are
+uploaded and embedded inline, not linked to a separate report.
+
+## Install
+
+```sh
+npm install --save-dev playwright-jira-comments
+```
+
+Node 18.18 or newer, `@playwright/test` 1.40 or newer.
+
+## Configure
+
+```js
+// playwright.config.js
+const { defineConfig } = require('@playwright/test');
+
+module.exports = defineConfig({
+  use: { screenshot: 'only-on-failure' },
+  reporter: [
+    ['list'],
+    ['playwright-jira-comments', {
+      baseUrl: 'https://example.atlassian.net',
+      // credentials come from JIRA_EMAIL and JIRA_API_TOKEN (see below)
+      transitions: { pass: 'Ready for Release', fail: 'To Do' },
+      onlyOnCI: true,
+    }],
+  ],
+});
+```
+
+### Credentials
+
+| | Option | Environment variable |
+| --- | --- | --- |
+| Jira URL | `baseUrl` | `JIRA_BASE_URL` |
+| Cloud: account email | `email` | `JIRA_EMAIL` |
+| Cloud: [API token](https://id.atlassian.com/manage-profile/security/api-tokens) | `apiToken` | `JIRA_API_TOKEN` |
+| Server / Data Center: personal access token | `personalAccessToken` | `JIRA_PAT` |
+
+Email plus API token is sent as Basic auth. A personal access token is sent as
+`Authorization: Bearer`. Options in the config win over environment variables.
+Keep tokens in environment variables or CI secrets, not in the config file.
+
+### All options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `keyPattern` | `/[A-Z][A-Z0-9_]+-\d+/` | What an issue key looks like. A RegExp or a string. |
+| `annotationType` | `'jira'` | The annotation type that carries issue keys. |
+| `partialIsFail` | `true` | A skipped test makes its issue FAIL. Set `false` to ignore skipped tests. |
+| `transitions` | none | `{ pass, fail }`, each a transition id (`'31'`) or a name (`'Ready for Release'`). |
+| `assignOnFail` | none | Reassign a failing issue: `{ accountId }` on Cloud, `{ name }` on Server/Data Center. |
+| `screenshots` | `'all'` | `'all'`, `'failed'` (only from failing tests) or `'none'`. |
+| `imageWidth` | none | Embed images at this width (`!file.png\|width=600!`) instead of as thumbnails. |
+| `maxErrorLength` | `3000` | Longer error messages are cut, with a note saying how much. |
+| `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. |
+| `runUrl` | GitHub Actions run URL | A link to the CI run, shown in the comment. Detected on GitHub Actions. |
+| `dryRun` | `false` (`JIRA_DRY_RUN`) | Write the comments to disk and call nothing. |
+| `outputDir` | `'jira-dry-run'` | Where a dry run writes. |
+| `onlyOnCI` | `false` | Do nothing unless the `CI` environment variable is set. |
+| `failOnJiraError` | `false` | Mark the Playwright run as failed if anything sent to Jira fails. |
+| `requestTimeout` | `30000` | Milliseconds per Jira request. |
+
+## Linking tests to issues
+
+Any of these works, and a test can be linked to several issues:
+
+```js
+// an annotation (several keys can share one description: 'PROJ-1, PROJ-2')
+test('pays by card', { annotation: { type: 'jira', description: 'PROJ-123' } }, async () => {});
+
+// a tag
+test('pays by card', { tag: '@PROJ-123' }, async () => {});
+
+// a token in the title or in a describe block
+test('pays by card @PROJ-123', async () => {});
+test.describe('[PROJ-123] checkout', () => { /* every test in here */ });
+```
+
+A bare `PROJ-123` in a title is not picked up; it needs the `@` or the square
+brackets. Annotations added at run time with `test.info().annotations.push()`
+count too.
+
+## PASS and FAIL
+
+An issue is **FAIL** if any of its tests failed, timed out or was skipped, or if
+none of them passed. Partial results are a FAIL: three passes and one skip is
+not a pass. Set `partialIsFail: false` to judge on passes and failures only.
+
+Playwright's own outcome decides each test, so a test that fails and then
+passes on retry counts as passed and is marked "flaky", and a `test.fail()` test
+that fails as expected counts as passed. When a test was retried, the comment
+shows the final attempt.
+
+## Screenshots
+
+Every image attachment on a test becomes a Jira attachment: the ones Playwright
+takes with `screenshot: 'on'` or `'only-on-failure'`, and the ones you add with
+`testInfo.attach(name, { body, contentType: 'image/png' })`. Traces, videos and
+other files are not uploaded.
+
+Each upload gets a filename built from the test title, a run id and a counter
+(`shows-the-total-mxbqms2f1fcf-1.png`), so a second run adds new attachments
+next to the old ones instead of replacing them, and every comment keeps showing
+its own images.
+
+Uploads go to `POST /rest/api/2/issue/{key}/attachments` as multipart form data
+with `X-Atlassian-Token: no-check`. If an upload fails, the comment is still
+posted, with a line saying which screenshot is missing.
+
+## Transitions
+
+`transitions: { pass: 'Ready for Release', fail: 'To Do' }` moves the issue
+after the comment is posted. A value made of digits is used as the transition
+id directly. Any other value is looked up with
+`GET /rest/api/2/issue/{key}/transitions` and matched, ignoring case, against
+the transition name and then against the name of the status it leads to. If
+nothing matches, the warning lists the transitions that are available.
+
+## Dry run
+
+```sh
+JIRA_DRY_RUN=1 npx playwright test
+```
+
+For each issue, `jira-dry-run/<KEY>/` gets `comment.txt` (the exact markup that
+would be posted), `attachments.json` (verdict, counts, each attachment with its
+upload filename, source and size, the transition and the reassignment that
+would happen) and a copy of each screenshot under its upload name. Nothing is
+sent anywhere, and no credentials are needed.
+
+## When Jira is down
+
+The reporter never fails your test run because of Jira. A wrong URL, a network
+error, a 401 or a 500 prints a warning that names the issue and the HTTP status
+or network error, and the run keeps the result your tests earned. Each issue is
+reported on its own, so one bad issue key does not stop the others.
+
+If you would rather know loudly, set `failOnJiraError: true` and the run is
+marked failed when anything sent to Jira fails.
+
+## Limits
+
+- Comments use the REST API v2 and wiki markup. Jira Cloud still accepts v2,
+  and converts the markup for its new editor. Atlassian Document Format (v3) is
+  not supported.
+- One comment per issue per run. Results are not merged with earlier comments,
+  and old comments and attachments are never edited or deleted.
+- When the same Playwright run uses several projects (browsers), each project's
+  test is its own row, prefixed with the project name.
+- With sharding, each shard runs its own reporter and posts its own comment, for
+  the tests it ran. Use the reporter in a merge step
+  (`npx playwright merge-reports`) to get one comment for the whole run.
+- Images larger than your Jira site's attachment limit are rejected by Jira and
+  reported as a warning.
+
+## License
+
+MIT
