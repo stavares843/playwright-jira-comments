@@ -8,7 +8,7 @@ const path = require('node:path');
 const net = require('node:net');
 
 const Reporter = require('../lib/index');
-const { startMockJira, parseMultipart } = require('./helpers/mock-jira');
+const { startMockJira, startHangingServer, parseMultipart } = require('./helpers/mock-jira');
 const { makeTest, runReporter, PNG } = require('./helpers/fake-playwright');
 const { isolateEnv, setEnv } = require('./helpers/env');
 
@@ -248,12 +248,12 @@ test('imageWidth, commentHeader as a function, and screenshots: failed', async (
 
 test('a failed upload still posts the comment, with a note in place of the image', async (t) => {
   const out = captureConsole(t);
-  const jira = await withMock(t, { fail: { attachments: 500 } });
+  const jira = await withMock(t, { fail: { attachments: 413 } });
   await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
   const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment')).body.toString()).body;
   assert.ok(!body.includes('|thumbnail!'));
   assert.ok(body.includes('_Screenshot "screenshot" could not be uploaded._'));
-  assert.ok(out.warn.some((l) => l.includes('HTTP 500')));
+  assert.ok(out.warn.some((l) => l.includes('HTTP 413')));
 });
 
 test('Jira errors are warnings by default and fatal with failOnJiraError', async (t) => {
@@ -261,6 +261,7 @@ test('Jira errors are warnings by default and fatal with failOnJiraError', async
   const jira = await withMock(t, { fail: { comment: 403 } });
   assert.equal(await runReporter(new Reporter({ baseUrl: jira.url }), scenario()), undefined);
   assert.ok(out.warn.some((l) => l.includes('PROJ-123') && l.includes('HTTP 403') && l.includes('mock comment failure')));
+  assert.ok(jira.requests.some((r) => r.key === 'PROJ-200'), 'a 4xx on one issue does not stop the others');
   assert.deepEqual(
     await runReporter(new Reporter({ baseUrl: jira.url, failOnJiraError: true }), scenario()),
     { status: 'failed' },
@@ -487,4 +488,47 @@ test('a dry run records why the transition was held back', async (t) => {
   const list = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-123', 'attachments.json'), 'utf8'));
   assert.equal(list.transition, null);
   assert.deepEqual(list.heldBack, ['the run was interrupted before it finished']);
+});
+
+test('a Jira that accepts connections but never answers is given up on after totalTimeout', { timeout: 20_000 }, async (t) => {
+  const out = captureConsole(t);
+  const hung = await startHangingServer();
+  t.after(() => hung.close());
+  const started = Date.now();
+  const result = await runReporter(
+    new Reporter({ baseUrl: hung.url, requestTimeout: 60_000, totalTimeout: 500, failOnJiraError: true }),
+    scenario(),
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 5000, `onEnd returned after ${elapsed}ms`);
+  assert.deepEqual(result, { status: 'failed' });
+  assert.equal(hung.connections, 1, 'the circuit breaker stops every call after the first');
+  assert.ok(out.warn.some((l) => l.includes('totalTimeout reached')));
+  assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
+});
+
+test('a request timeout opens the circuit breaker, so one hung call is the only wait', { timeout: 20_000 }, async (t) => {
+  const out = captureConsole(t);
+  const hung = await startHangingServer();
+  t.after(() => hung.close());
+  const started = Date.now();
+  await runReporter(new Reporter({ baseUrl: hung.url, requestTimeout: 300 }), scenario());
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(hung.connections, 1);
+  assert.ok(out.warn.some((l) => l.includes('no answer within requestTimeout (300ms)')));
+});
+
+test('a 5xx opens the circuit breaker; later issues are not contacted', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { fail: { attachments: 503 } });
+  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
+  assert.deepEqual(jira.requests.map((r) => `${r.key} ${r.path.split('/').pop()}`), ['PROJ-123 attachments']);
+  assert.ok(out.warn.some((l) => l.includes('HTTP 503')));
+  assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
+});
+
+test('totalTimeout and requestTimeout must be positive numbers', async (t) => {
+  const out = captureConsole(t);
+  await runReporter(new Reporter({ dryRun: true, totalTimeout: '2m' }), scenario());
+  assert.ok(out.warn.some((l) => l.includes('totalTimeout must be a positive number')));
 });

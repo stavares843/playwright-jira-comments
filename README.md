@@ -137,6 +137,7 @@ the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
 | `onlyOnCI` | `false` | Do nothing unless the `CI` environment variable is set. |
 | `failOnJiraError` | `false` | Mark the Playwright run as failed if anything sent to Jira fails. |
 | `requestTimeout` | `30000` | Milliseconds per Jira request. |
+| `totalTimeout` | `120000` | Milliseconds for all Jira calls of the run together. After that, nothing more is sent. |
 
 ## Linking tests to issues
 
@@ -232,8 +233,15 @@ sent anywhere, and no credentials are needed.
 
 The reporter never fails your test run because of Jira. A wrong URL, a network
 error, a 401 or a 500 prints a warning that names the issue and the HTTP status
-or network error, and the run keeps the result your tests earned. Each issue is
-reported on its own, so one bad issue key does not stop the others.
+or network error, and the run keeps the result your tests earned.
+
+A 4xx answer is about one call (a wrong issue key, a missing permission), so
+the other issues are still reported. A network error, a request that gets no
+answer within `requestTimeout`, or a 5xx answer means Jira itself is in
+trouble, so the reporter stops there: no further calls are made, and one
+warning lists the issues that were not reported. `totalTimeout` (two minutes by
+default) caps the time spent on Jira for the whole run, so a Jira that accepts
+connections but never answers cannot hold up the end of a CI job.
 
 If you would rather know loudly, set `failOnJiraError: true` and the run is
 marked failed when anything sent to Jira fails.

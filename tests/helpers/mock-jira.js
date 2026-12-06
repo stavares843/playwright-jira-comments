@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const net = require('node:net');
 
 /**
  * A local stand-in for the Jira REST API v2. It records every request and
@@ -104,4 +105,30 @@ function parseMultipart(contentType, body) {
   return parts;
 }
 
-module.exports = { startMockJira, parseMultipart };
+/**
+ * A server that accepts connections and reads requests but never answers:
+ * what a hung Jira or a proxy black hole looks like to a client.
+ */
+async function startHangingServer() {
+  const sockets = new Set();
+  let connections = 0;
+  const server = net.createServer((socket) => {
+    connections++;
+    sockets.add(socket);
+    socket.on('data', () => {});
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    get connections() { return connections; },
+    close: () => new Promise((resolve) => {
+      for (const s of sockets) s.destroy();
+      server.close(resolve);
+    }),
+  };
+}
+
+module.exports = { startMockJira, startHangingServer, parseMultipart };
