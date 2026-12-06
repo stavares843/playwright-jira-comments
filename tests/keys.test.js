@@ -98,3 +98,45 @@ test('checkBaseUrl rejects user info, other schemes and junk, and trims the slas
   assert.equal(redact('GET https://u:p@x.example/y', {}), 'GET https://***@x.example/y');
   assert.equal(redact('token abcd1234 here', { JIRA_PAT: 'abcd1234' }), 'token *** here');
 });
+
+test('an annotation description is a list of whole keys, or gives none', () => {
+  const ignored = [];
+  const k = (description) => {
+    const t = makeTest({ title: 'x', annotations: [{ type: 'jira', description }] });
+    return issueKeysForTest(t, t.results[0], { matchers, onIgnoredAnnotation: (d) => ignored.push(d) });
+  };
+  assert.deepEqual(k('PROJ-1 PROJ-2,PROJ-3 ,  PROJ-4'), ['PROJ-1', 'PROJ-2', 'PROJ-3', 'PROJ-4']);
+  assert.deepEqual(k('Reads files as UTF-8 and checks the SHA-256'), []);
+  assert.deepEqual(k('see PROJ-1'), [], 'prose around a key is not a key list');
+  assert.deepEqual(k('PROJ-1x'), []);
+  assert.deepEqual(ignored, ['Reads files as UTF-8 and checks the SHA-256', 'see PROJ-1', 'PROJ-1x']);
+});
+
+test('projects restricts keys to an allow-list, wherever they are found', () => {
+  const only = compileKeyMatchers(undefined, { projects: ['proj'] });
+  const t = makeTest({
+    title: 'parses [ISO-8601] dates @PROJ-1',
+    tags: ['@SHA-256', '@PROJ-2'],
+    annotations: [{ type: 'jira', description: 'UTF-8, PROJ-3' }],
+  });
+  assert.deepEqual(issueKeysForTest(t, t.results[0], { matchers: only }), ['PROJ-3', 'PROJ-2', 'PROJ-1']);
+  assert.deepEqual(keys(makeTest({ title: 'parses [ISO-8601] dates' })), ['ISO-8601'], 'without projects it matches, hence the option');
+  assert.throws(() => compileKeyMatchers(undefined, { projects: 'PROJ' }), /projects must be an array/);
+});
+
+test('a RegExp keyPattern keeps its i flag, and keys come out upper case', () => {
+  const ci = compileKeyMatchers(/proj-\d+/i);
+  const t = makeTest({ title: '[proj-5] and @Proj-6', tags: ['@PROJ-7'], annotations: [{ type: 'jira', description: 'pRoJ-8' }] });
+  assert.deepEqual(issueKeysForTest(t, t.results[0], { matchers: ci }), ['PROJ-8', 'PROJ-7', 'PROJ-5', 'PROJ-6']);
+  assert.deepEqual(issueKeysForTest(makeTest({ title: '[proj-5]' }), undefined, { matchers: compileKeyMatchers(/PROJ-\d+/) }), []);
+});
+
+test('anchors at the ends of a keyPattern are stripped; anchors inside are rejected', () => {
+  const anchored = compileKeyMatchers('^QA-\\d+$');
+  assert.deepEqual(issueKeysForTest(makeTest({ title: 'x [QA-5]' }), undefined, { matchers: anchored }), ['QA-5']);
+  const fromRegExp = compileKeyMatchers(/^QA-\d+$/);
+  assert.deepEqual(issueKeysForTest(makeTest({ title: 'x @QA-6' }), undefined, { matchers: fromRegExp }), ['QA-6']);
+  assert.deepEqual(issueKeysForTest(makeTest({ title: 'x @QA-6' }), undefined, { matchers: compileKeyMatchers('QA-[^x]\\$?\\d*') }), ['QA-6'], 'a ^ in a class and an escaped $ are not anchors');
+  assert.throws(() => compileKeyMatchers('^QA-\\d+|^OPS-\\d+$'), /must not contain \^ or \$/);
+  assert.throws(() => compileKeyMatchers('QA-('), /not a valid regular expression/);
+});

@@ -554,3 +554,13 @@ test('a comment over the size limit is cut to fit, and dropped rows upload nothi
   assert.equal(uploads.length, embedded.length, 'one upload per embedded image, none for dropped rows');
   assert.ok(out.log.some((l) => l.includes('rows left out')));
 });
+
+test('an annotation that is prose, not a key list, is a warning and links nothing', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
+    makeTest({ title: 'reads a file', annotations: [{ type: 'jira', description: 'Uses UTF-8, see SHA-256 check' }] }),
+  ]);
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.warn.some((l) => l.includes('not a list of issue keys') && l.includes('Uses UTF-8')));
+});

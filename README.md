@@ -122,7 +122,8 @@ the values of `JIRA_API_TOKEN` and `JIRA_PAT` are masked in anything printed.
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `keyPattern` | `/[A-Z][A-Z0-9_]+-\d+/` | What an issue key looks like. A RegExp or a string. |
+| `keyPattern` | `/[A-Z][A-Z0-9_]+-\d+/` | What an issue key looks like. A RegExp or a string. A RegExp's `i` flag is kept (keys are then upper-cased); a `^` at the start and a `$` at the end are removed, and an anchor anywhere else is an error. |
+| `projects` | none | An allow-list of project keys, such as `['PROJ', 'OPS']`. Keys of any other project are ignored. Recommended. |
 | `annotationType` | `'jira'` | The annotation type that carries issue keys. |
 | `partialIsFail` | `true` | A skipped test makes its issue FAIL. Set `false` to ignore skipped tests. |
 | `transitions` | none | `{ pass, fail }`, each a transition id (`'31'`) or a name (`'Ready for Release'`). |
@@ -158,6 +159,19 @@ test.describe('[PROJ-123] checkout', () => { /* every test in here */ });
 A bare `PROJ-123` in a title is not picked up; it needs the `@` or the square
 brackets. Annotations added at run time with `test.info().annotations.push()`
 count too.
+
+An annotation's description must be a list of keys and nothing else, separated
+by commas or spaces. A description with any other word in it (`'see PROJ-1'`,
+`'checks the SHA-256'`) links nothing and prints a warning, because prose is
+full of things shaped like keys.
+
+The default `keyPattern` matches anything shaped like `ABC-123`, and a title
+such as `parses [ISO-8601] dates` contains one. Set `projects` to the projects
+your tests really link to, and everything else is ignored:
+
+```js
+['playwright-jira-comments', { projects: ['PROJ'] }]
+```
 
 ## PASS and FAIL
 
