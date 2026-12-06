@@ -7,7 +7,7 @@ import { envFlag, validateOptions, resolveConfig, resolveCredentials, secretOpti
 import { compileKeyMatchers, issueKeysForTest, authoredTitles } from './keys';
 import type { KeyedTest } from './keys';
 import { fitComment, stripAnsi, SHOT_REASONS } from './markup';
-import type { CommentTest, Omitted, Screenshot } from './markup';
+import type { CommentOptions, CommentTest, Omitted, Screenshot } from './markup';
 import { JiraClient, findTransition, sameName } from './jira-client';
 import type * as T from './types';
 
@@ -491,29 +491,20 @@ class JiraCommentsReporter implements Reporter {
     return config.assignOnFail;
   }
 
-  /**
-   * @internal
-   * Render within Jira's size limit, dropping rows that do not fit and their uploads. The final
-   * render, after the uploads, never drops a row: its screenshots are in Jira by then.
-   */
-  private renderComment(config: T.Config, prepared: Prepared, { final = false }: { final?: boolean } = {}): string {
-    const header = typeof config.commentHeader === 'function'
-      ? config.commentHeader({ key: prepared.key, verdict: prepared.verdict, counts: prepared.counts })
-      : config.commentHeader;
-    const fitted = fitComment(prepared, {
-      header,
-      imageWidth: config.imageWidth,
-      maxErrorLength: config.maxErrorLength,
-      reserveForNotes: !final,
-      keepRows: final,
-    });
+  /** @internal Drop the rows that do not fit Jira's size limit, and their uploads, before anything is uploaded. */
+  private fitRows(config: T.Config, prepared: Prepared): void {
+    const fitted = fitComment(prepared, { ...commentOptions(config, prepared), reserveForNotes: true });
     if (fitted.tests !== prepared.tests) {
       const kept = new Set(fitted.tests.flatMap((t) => t.screenshots || []));
       prepared.uploads = prepared.uploads.filter((u) => kept.has(u));
       prepared.tests = fitted.tests;
     }
     prepared.omitted = fitted.omitted;
-    return fitted.text;
+  }
+
+  /** @internal The comment after the uploads; it never drops a row, as its screenshots are in Jira by then. */
+  private finalText(config: T.Config, prepared: Prepared): string {
+    return fitComment(prepared, { ...commentOptions(config, prepared), keepRows: true }).text;
   }
 
   /** @internal callsLeft: calls still to make after the uploads; uploads stop when those would not fit before totalTimeout. */
@@ -521,8 +512,8 @@ class JiraCommentsReporter implements Reporter {
     client: JiraClient, config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string, problems: string[], callsLeft = 1,
   ): Promise<void> {
     const prepared = this.prepareIssue(config, fullResult, key, entries, runId);
-    // Render first, so screenshots of rows that do not fit are never uploaded.
-    this.renderComment(config, prepared);
+    // Fit first, so screenshots of rows that do not fit are never uploaded.
+    this.fitRows(config, prepared);
     const note = (msg: string): void => {
       problems.push(`${key}: ${msg}`);
       this.warn(`${key}: ${msg}`);
@@ -569,7 +560,7 @@ class JiraCommentsReporter implements Reporter {
     }
 
     // A test can print a token or a URL with a password: mask them before they reach Jira.
-    await client.addComment(key, redact(this.renderComment(config, prepared, { final: true })));
+    await client.addComment(key, redact(this.finalText(config, prepared)));
     const done = [`${prepared.verdict}, comment posted`];
     if (prepared.omitted && prepared.omitted.count) done.push(`${prepared.omitted.count} rows left out to fit Jira's size limit`);
     if (prepared.uploads.length) done.push(`${uploaded}/${prepared.uploads.length} screenshots`);
@@ -630,7 +621,7 @@ class JiraCommentsReporter implements Reporter {
   /** @internal */
   private async reportIssueDryRun(config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string): Promise<void> {
     const prepared = this.prepareIssue(config, fullResult, key, entries, runId);
-    this.renderComment(config, prepared);
+    this.fitRows(config, prepared);
     const root = path.resolve(config.outputDir);
     const dir = path.resolve(root, key);
     const rel = path.relative(root, dir);
@@ -653,7 +644,7 @@ class JiraCommentsReporter implements Reporter {
       }
     }
 
-    const comment = redact(this.renderComment(config, prepared, { final: true }));
+    const comment = redact(this.finalText(config, prepared));
     await fs.promises.writeFile(path.join(dir, 'comment.txt'), `${comment}\n`);
     const wanted = this.wantedTransition(config, prepared);
     await fs.promises.writeFile(
@@ -671,6 +662,13 @@ class JiraCommentsReporter implements Reporter {
     );
     this.log(`${key}: ${prepared.verdict} (dry run), written to ${displayPath(dir)}`);
   }
+}
+
+function commentOptions(config: T.Config, prepared: Prepared): CommentOptions {
+  const header = typeof config.commentHeader === 'function'
+    ? config.commentHeader({ key: prepared.key, verdict: prepared.verdict, counts: prepared.counts })
+    : config.commentHeader;
+  return { header, imageWidth: config.imageWidth, maxErrorLength: config.maxErrorLength };
 }
 
 function displayPath(p: string): string {
