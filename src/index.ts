@@ -156,12 +156,18 @@ const STOPPED_EARLY: Record<string, string> = {
 };
 
 class JiraCommentsReporter implements Reporter {
-  declare options: T.Options;
-  declare rootSuite: PwSuite | undefined;
-  declare playwrightConfig: FullConfig | undefined;
-  declare startTime: Date;
+  /** @internal */
+  private declare options: T.Options;
+  /** @internal */
+  private declare rootSuite: PwSuite | undefined;
+  /** @internal */
+  private declare playwrightConfig: FullConfig | undefined;
+  /** @internal */
+  private declare startTime: Date;
 
+  /** @internal */
   declare static default: typeof JiraCommentsReporter;
+  /** @internal */
   declare static JiraCommentsReporter: typeof JiraCommentsReporter;
 
   constructor(options: T.Options = {}) {
@@ -192,11 +198,13 @@ class JiraCommentsReporter implements Reporter {
     this.startTime = new Date();
   }
 
-  log(message: string): void {
+  /** @internal */
+  private log(message: string): void {
     console.log(`[${NAME}] ${redact(message)}`);
   }
 
-  warn(message: string): void {
+  /** @internal */
+  private warn(message: string): void {
     console.warn(`[${NAME}] WARNING: ${redact(message)}`);
   }
 
@@ -229,8 +237,8 @@ class JiraCommentsReporter implements Reporter {
     return undefined;
   }
 
-  /** Group finished tests by issue key. Exposed for tests. */
-  collect(config: T.Config): Map<string, Entry[]> {
+  /** @internal Group finished tests by issue key. */
+  private collect(config: T.Config): Map<string, Entry[]> {
     const matchers = compileKeyMatchers(config.keyPattern, { projects: config.projects });
     const issues = new Map<string, Entry[]>();
     const ignored = new Set<string>();
@@ -251,7 +259,8 @@ class JiraCommentsReporter implements Reporter {
     return issues;
   }
 
-  async report(config: T.Config, fullResult: FullResult, problems: string[]): Promise<void> {
+  /** @internal */
+  private async report(config: T.Config, fullResult: FullResult, problems: string[]): Promise<void> {
     const tests = this.rootSuite ? this.rootSuite.allTests() : [];
     if (!tests.some((t) => (t.results || []).length)) {
       this.log('no test ran (for example with --list, or a shard with no tests); nothing is sent to Jira.');
@@ -340,8 +349,8 @@ class JiraCommentsReporter implements Reporter {
     }
   }
 
-  /** Work out the verdict, the rows and the screenshots to upload for one issue. */
-  prepareIssue(config: T.Config, fullResult: FullResult | undefined, key: string, entries: Entry[], runId: string): Prepared {
+  /** @internal Work out the verdict, the rows and the screenshots to upload for one issue. */
+  private prepareIssue(config: T.Config, fullResult: FullResult | undefined, key: string, entries: Entry[], runId: string): Prepared {
     const counts: T.Counts = { total: entries.length, passed: 0, failed: 0, skipped: 0, notRun: 0, flaky: 0 };
     for (const e of entries) {
       counts[e.category]++;
@@ -421,8 +430,8 @@ class JiraCommentsReporter implements Reporter {
     return { key, verdict, counts, tests, run, uploads, notes, holdBack, prefixes };
   }
 
-  /** Move the issue, unless a rerun finds it already where the transition leads. Returns what was done. */
-  async transition(client: JiraClient, key: string, wanted: T.Transition): Promise<string> {
+  /** @internal Move the issue, unless a rerun finds it already where the transition leads. Returns what was done. */
+  private async transition(client: JiraClient, key: string, wanted: T.Transition): Promise<string> {
     const want = String(wanted).trim();
     const isId = /^\d+$/.test(want);
     const current = await client.getStatus(key);
@@ -441,8 +450,8 @@ class JiraCommentsReporter implements Reporter {
     return `transitioned via ${String(t.name).trim()} (${t.id})`;
   }
 
-  /** Shard reports merged: a merged report keeps one project object per shard per name. */
-  mergedReports(): number | undefined {
+  /** @internal Shard reports merged: a merged report keeps one project object per shard per name. */
+  private mergedReports(): number | undefined {
     const suites = this.rootSuite && this.rootSuite.suites;
     if (!Array.isArray(suites) || !suites.length) return undefined;
     const perName = new Map<string, number>();
@@ -454,8 +463,8 @@ class JiraCommentsReporter implements Reporter {
     return Math.max(...perName.values());
   }
 
-  /** A reason to hold back transitions when the merge did not have exactly expectedShards reports. */
-  missingShards(config: T.Config): string | undefined {
+  /** @internal A reason to hold back transitions when the merge did not have exactly expectedShards reports. */
+  private missingShards(config: T.Config): string | undefined {
     if (!config.expectedShards || this.shard()) return undefined;
     const merged = this.mergedReports();
     if (merged === undefined) return `expectedShards is ${config.expectedShards}, and how many shard reports were merged cannot be told`;
@@ -463,30 +472,31 @@ class JiraCommentsReporter implements Reporter {
     return undefined;
   }
 
-  /** { current, total } when this process runs one shard of several. */
-  shard(): { current: number; total: number } | undefined {
+  /** @internal { current, total } when this process runs one shard of several. */
+  private shard(): { current: number; total: number } | undefined {
     const shard = this.playwrightConfig && this.playwrightConfig.shard;
     return shard && shard.total > 1 ? shard : undefined;
   }
 
-  /** The transition to run for this issue, or undefined for none. */
-  wantedTransition(config: T.Config, prepared: Prepared): T.Transition | undefined {
+  /** @internal The transition to run for this issue, or undefined for none. */
+  private wantedTransition(config: T.Config, prepared: Prepared): T.Transition | undefined {
     if (prepared.holdBack.length || !config.transitions) return undefined;
     const wanted = prepared.verdict === 'PASS' ? config.transitions.pass : config.transitions.fail;
     return wanted === undefined || wanted === null || wanted === '' ? undefined : wanted;
   }
 
-  /** The assignee to set for this issue, or undefined for none. */
-  wantedAssignee(config: T.Config, prepared: Prepared): T.Options['assignOnFail'] {
+  /** @internal The assignee to set for this issue, or undefined for none. */
+  private wantedAssignee(config: T.Config, prepared: Prepared): T.Options['assignOnFail'] {
     if (prepared.holdBack.length || prepared.verdict !== 'FAIL' || !config.assignOnFail) return undefined;
     return config.assignOnFail;
   }
 
   /**
+   * @internal
    * Render within Jira's size limit, dropping rows that do not fit and their uploads. The final
    * render, after the uploads, never drops a row: its screenshots are in Jira by then.
    */
-  renderComment(config: T.Config, prepared: Prepared, { final = false }: { final?: boolean } = {}): string {
+  private renderComment(config: T.Config, prepared: Prepared, { final = false }: { final?: boolean } = {}): string {
     const header = typeof config.commentHeader === 'function'
       ? config.commentHeader({ key: prepared.key, verdict: prepared.verdict, counts: prepared.counts })
       : config.commentHeader;
@@ -506,8 +516,8 @@ class JiraCommentsReporter implements Reporter {
     return fitted.text;
   }
 
-  /** callsLeft: calls still to make after the uploads; uploads stop when those would not fit before totalTimeout. */
-  async reportIssue(
+  /** @internal callsLeft: calls still to make after the uploads; uploads stop when those would not fit before totalTimeout. */
+  private async reportIssue(
     client: JiraClient, config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string, problems: string[], callsLeft = 1,
   ): Promise<void> {
     const prepared = this.prepareIssue(config, fullResult, key, entries, runId);
@@ -592,8 +602,8 @@ class JiraCommentsReporter implements Reporter {
     this.log(`${key}: ${done.join(', ')}.`);
   }
 
-  /** attachments: 'replace': delete this reporter's earlier uploads for these tests, by filename prefix only. */
-  async removeOldAttachments(client: JiraClient, key: string, prefixes: string[], note: (msg: string) => void): Promise<number> {
+  /** @internal attachments: 'replace': delete this reporter's earlier uploads for these tests, by filename prefix only. */
+  private async removeOldAttachments(client: JiraClient, key: string, prefixes: string[], note: (msg: string) => void): Promise<number> {
     let existing: { id: string | number; filename?: string }[];
     try {
       existing = await client.getAttachments(key);
@@ -617,7 +627,8 @@ class JiraCommentsReporter implements Reporter {
     return removed;
   }
 
-  async reportIssueDryRun(config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string): Promise<void> {
+  /** @internal */
+  private async reportIssueDryRun(config: T.Config, fullResult: FullResult, key: string, entries: Entry[], runId: string): Promise<void> {
     const prepared = this.prepareIssue(config, fullResult, key, entries, runId);
     this.renderComment(config, prepared);
     const root = path.resolve(config.outputDir);

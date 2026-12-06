@@ -10,6 +10,8 @@
     "rootDir": "src",
     "outDir": "dist",
     "declaration": true,
+    // Members marked @internal stay out of the published .d.ts files.
+    "stripInternal": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
