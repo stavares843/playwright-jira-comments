@@ -10,6 +10,9 @@ const net = require('node:net');
 const Reporter = require('../lib/index');
 const { startMockJira, parseMultipart } = require('./helpers/mock-jira');
 const { makeTest, runReporter, PNG } = require('./helpers/fake-playwright');
+const { isolateEnv, setEnv } = require('./helpers/env');
+
+isolateEnv();
 
 const AUTH = { email: 'qa@example.com', apiToken: 'secret-token' };
 
@@ -263,9 +266,6 @@ test('an unreachable Jira does not fail the run', async (t) => {
 
 test('missing baseUrl or credentials is a warning, not a crash', async (t) => {
   const out = captureConsole(t);
-  const saved = { ...process.env };
-  t.after(() => { process.env = saved; });
-  for (const k of ['JIRA_BASE_URL', 'JIRA_EMAIL', 'JIRA_API_TOKEN', 'JIRA_PAT', 'JIRA_DRY_RUN']) delete process.env[k];
 
   assert.equal(await runReporter(new Reporter({}), scenario()), undefined);
   assert.equal(await runReporter(new Reporter({ baseUrl: 'https://example.atlassian.net' }), scenario()), undefined);
@@ -276,15 +276,11 @@ test('missing baseUrl or credentials is a warning, not a crash', async (t) => {
 test('onlyOnCI sends nothing outside CI', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);
-  const saved = process.env.CI;
-  t.after(() => { if (saved === undefined) delete process.env.CI; else process.env.CI = saved; });
-
-  delete process.env.CI;
   await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, onlyOnCI: true }), scenario());
   assert.equal(jira.requests.length, 0);
   assert.ok(out.log.some((l) => l.includes('onlyOnCI')));
 
-  process.env.CI = 'true';
+  setEnv(t, { CI: 'true' });
   await runReporter(new Reporter({ baseUrl: jira.url, ...AUTH, onlyOnCI: true }), scenario());
   assert.ok(jira.requests.length > 0);
 });

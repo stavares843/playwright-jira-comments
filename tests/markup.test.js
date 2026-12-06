@@ -11,6 +11,9 @@ const {
   summaryLine,
   imageMacro,
 } = require('../lib/markup');
+const { isolateEnv } = require('./helpers/env');
+
+isolateEnv();
 
 test('escapeText escapes the characters that break tables, macros and links', () => {
   assert.equal(escapeText('a | b'), 'a \\| b');

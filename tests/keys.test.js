@@ -7,6 +7,9 @@ const { compileKeyMatchers, issueKeysForTest } = require('../lib/keys');
 const { resolveConfig } = require('../lib/config');
 const { findTransition } = require('../lib/jira-client');
 const { makeTest } = require('./helpers/fake-playwright');
+const { isolateEnv } = require('./helpers/env');
+
+isolateEnv();
 
 const matchers = compileKeyMatchers();
 const keys = (t) => issueKeysForTest(t, t.results[0], { matchers });

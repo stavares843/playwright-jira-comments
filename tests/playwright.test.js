@@ -11,6 +11,9 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const { startMockJira, parseMultipart } = require('./helpers/mock-jira');
+const { isolateEnv } = require('./helpers/env');
+
+isolateEnv();
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
