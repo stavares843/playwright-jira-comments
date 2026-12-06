@@ -13,6 +13,9 @@ const {
   formatDuration,
   summaryLine,
   imageMacro,
+  capHeader,
+  MAX_HEADER,
+  SHOT_REASONS,
 } = require('../lib/markup');
 const { isolateEnv } = require('./helpers/env');
 
@@ -260,4 +263,78 @@ test('cutMarkup leaves no half macro when there is no line break to cut at', () 
   const out = cutMarkup(`${'a'.repeat(50)} {color:#de350b}${'w'.repeat(400)}`, 100);
   assert.ok(out.length <= 100);
   assert.equal(out, `${'a'.repeat(50)} \n${CUT}`);
+});
+
+test('cutMarkup stays within a budget too small for its own note', () => {
+  assert.equal(cutMarkup('x'.repeat(100), CUT.length), CUT);
+  assert.equal(cutMarkup('x'.repeat(100), 10), '');
+});
+
+test('a long commentHeader is cut at a line break, with its blocks closed', () => {
+  const lines = Array.from({ length: 500 }, (_, i) => `line ${i}`);
+  const header = `h3. Results\n{panel}\n${lines.join('\n')}\n{panel}`;
+  const capped = capHeader(header);
+  assert.ok(capped.length <= MAX_HEADER, `${capped.length} characters`);
+  assert.ok(capped.endsWith('\n{panel}'), capped.slice(-40));
+  const lastLine = capped.split('\n').slice(-2)[0];
+  assert.match(lastLine, /^line \d+$/, 'the cut is at a line break');
+  assert.ok(header.includes(`${lastLine}\n`));
+  // One line with no break in it is cut at the cap.
+  assert.equal(capHeader('h'.repeat(5000)).length, MAX_HEADER);
+  assert.equal(capHeader('short'), 'short');
+});
+
+test('a huge commentHeader leaves room for the results, and the comment stays within budget', () => {
+  const header = Array.from({ length: 5000 }, (_, i) => `header line ${i}`).join('\n');
+  const fitted = fitComment(bigReport(3), { header });
+  assert.ok(fitted.text.length <= COMMENT_BUDGET);
+  assert.equal(fitted.tests.length, 3);
+  assert.ok(fitted.text.includes('|fails 2|'), 'every row is still there');
+  assert.ok(!fitted.text.includes("comment cut to fit"));
+});
+
+test('a test with many errors is cut to its first few before any row is dropped', () => {
+  const r = bigReport(3, { passing: 2 });
+  r.tests[2].errors = Array.from({ length: 200 }, (_, i) => `error ${i} ${'E'.repeat(1000)}`);
+  const fitted = fitComment(r);
+  assert.ok(fitted.text.length <= COMMENT_BUDGET);
+  assert.equal(fitted.tests.length, 5, 'no row dropped');
+  assert.equal(fitted.maxErrors, 5);
+  assert.ok(fitted.text.includes('error 4 '));
+  assert.ok(!fitted.text.includes('error 5 '));
+  assert.ok(fitted.text.includes('_195 more errors not shown._'));
+
+  const many = bigReport(30);
+  for (const t of many.tests) t.errors = Array.from({ length: 200 }, (_, i) => `error ${i} ${'E'.repeat(1000)}`);
+  const one = fitComment(many);
+  assert.ok(one.text.length <= COMMENT_BUDGET);
+  assert.equal(one.tests.length, 30, 'no row dropped');
+  assert.equal(one.maxErrors, 1);
+  assert.ok(one.text.includes('_199 more errors not shown._'));
+});
+
+test('the final render after failed uploads keeps every row the first render kept', () => {
+  // Long screenshot names make each note longer than the image it replaces.
+  const r = bigReport(60, { errorLength: 300, passing: 40 });
+  for (const t of r.tests) {
+    t.screenshots = Array.from({ length: 3 }, (_, i) => ({ name: `${'s'.repeat(55)} ${i}`, filename: `x-${i}.png` }));
+  }
+  const first = fitComment(r, { reserveForNotes: true }, 12_000);
+  assert.ok(first.omitted.count > 0, 'the first render had to drop rows');
+  const after = { ...r, tests: first.tests, omitted: first.omitted };
+  for (const t of after.tests) {
+    for (const shot of t.screenshots) {
+      shot.filename = undefined;
+      shot.reason = SHOT_REASONS.unreachable;
+    }
+  }
+  const final = fitComment(after, { keepRows: true }, 12_000);
+  assert.equal(final.tests.length, first.tests.length, 'no extra row dropped');
+  assert.ok(final.text.length <= 12_000, `${final.text.length} characters`);
+  assert.ok(!final.text.includes("comment cut to fit"));
+
+  // Without the reserve, the same failures would not fit next to the same rows.
+  const plain = fitComment(r, {}, 12_000);
+  const plainAfter = { ...r, tests: plain.tests.map((t) => ({ ...t, screenshots: t.screenshots.map((x) => ({ name: x.name, reason: SHOT_REASONS.unreachable })) })), omitted: plain.omitted };
+  assert.ok(buildComment(plainAfter).length > 12_000);
 });

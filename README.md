@@ -137,7 +137,7 @@ found after the tests.
 | `attachments` | `'append'` | `'append'` keeps every earlier screenshot on the issue. `'replace'` first deletes the screenshots this reporter uploaded in earlier runs for the same tests. See [Screenshots](#screenshots). |
 | `imageWidth` | none | Embed images at this width (`!file.png\|width=600!`) instead of as thumbnails. |
 | `maxErrorLength` | `3000` | Longer error messages are cut, with a note saying how much. |
-| `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. |
+| `commentHeader` | `'h3. Playwright results'` | Wiki markup above the summary line. A string, `''` for none, or a function `({ key, verdict, counts }) => string`. Cut to 2,000 characters at a line break. |
 | `runUrl` | GitHub Actions run URL | A link to the CI run, shown in the comment. Detected on GitHub Actions. |
 | `dryRun` | `false` (`JIRA_DRY_RUN`) | Write the comments to disk and call nothing. |
 | `outputDir` | `'jira-dry-run'` | Where a dry run writes. Each issue's folder is emptied before it is written. |
@@ -373,15 +373,19 @@ marked failed when anything sent to Jira fails.
   not supported.
 - Jira rejects a comment longer than 32,767 characters, so the reporter keeps
   each comment under about 30,000. It renders the comment before uploading
-  anything. If it is too long, the error blocks are cut shorter first; if that
-  is not enough, rows are left out (passing and skipped ones first, then
-  failures, from the end of the list) and replaced by a line such as "12 more
-  tests not shown (12 failed) ..., see the CI run". The summary line still
-  counts every test, and screenshots of rows left out are not uploaded. Titles
-  longer than 300 characters are cut. If even that is too long (a very long
-  `commentHeader`, for example), the comment is cut at a line break, any
-  `{code}`, `{noformat}` or `{panel}` block left open is closed, and a note
-  says the comment was cut.
+  anything, keeping room for the notes that replace screenshots whose upload
+  fails, so the comment posted after the uploads has the same rows. If it is
+  too long, the error blocks are cut shorter first; then each test shows only
+  its first 5 errors, then its first one, with a line saying how many more
+  there are; if that is not enough, rows are left out (passing and skipped
+  ones first, then failures, from the end of the list) and replaced by a line
+  such as "12 more tests not shown (12 failed) ..., see the CI run". The
+  summary line still counts every test, and screenshots of rows left out are
+  not uploaded. Titles longer than 300 characters are cut, and so is a
+  `commentHeader` longer than 2,000 characters (at a line break, with any
+  block it leaves open closed). If even that is too long, the comment is cut
+  at a line break, any `{code}`, `{noformat}` or `{panel}` block left open is
+  closed, and a note says the comment was cut.
 - One comment per issue per run. Results are not merged with earlier comments,
   and old comments are never edited or deleted. Old attachments are deleted
   only with `attachments: 'replace'`, and only this reporter's own.
