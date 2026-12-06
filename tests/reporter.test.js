@@ -532,3 +532,25 @@ test('totalTimeout and requestTimeout must be positive numbers', async (t) => {
   await runReporter(new Reporter({ dryRun: true, totalTimeout: '2m' }), scenario());
   assert.ok(out.warn.some((l) => l.includes('totalTimeout must be a positive number')));
 });
+
+test('a comment over the size limit is cut to fit, and dropped rows upload nothing', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const tests = [];
+  for (let i = 0; i < 150; i++) {
+    tests.push(makeTest({
+      title: `case ${i} @PROJ-9`,
+      results: [{ status: 'failed', errors: [{ message: `Error ${i}: ${'x'.repeat(4000)}` }], attachments: [{ name: 'screenshot', contentType: 'image/png', body: PNG }] }],
+    }));
+  }
+  await runReporter(new Reporter({ baseUrl: jira.url }), tests);
+  const comment = jira.requests.find((r) => r.path.endsWith('/comment'));
+  const body = JSON.parse(comment.body.toString()).body;
+  assert.ok(body.length <= 32_767, `comment is ${body.length} characters`);
+  assert.match(body, /_\d+ more tests not shown \(\d+ failed\) to keep this comment under Jira's size limit, see the CI run\._/);
+  const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
+  const embedded = body.match(/\|thumbnail!/g) || [];
+  assert.ok(uploads.length > 0 && uploads.length < 150);
+  assert.equal(uploads.length, embedded.length, 'one upload per embedded image, none for dropped rows');
+  assert.ok(out.log.some((l) => l.includes('rows left out')));
+});

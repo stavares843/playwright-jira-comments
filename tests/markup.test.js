@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 
 const {
   buildComment,
+  fitComment,
+  COMMENT_BUDGET,
   escapeText,
   codeBlockText,
   formatDuration,
@@ -136,4 +138,59 @@ test('buildComment labels flaky, timed out and expected failures', () => {
   assert.ok(out.includes('|a|(!) passed (flaky, 1 retry)|10ms|'));
   assert.ok(out.includes('|b|(/) failed (expected)|10ms|'));
   assert.ok(out.includes('|c|(x) timed out|10ms|'));
+});
+
+function bigReport(n, { errorLength = 3000, passing = 0 } = {}) {
+  const tests = [];
+  for (let i = 0; i < passing; i++) {
+    tests.push({ title: `passes ${i}`, status: 'passed', category: 'passed', duration: 5, errors: [], screenshots: [{ filename: `p-${i}.png` }] });
+  }
+  for (let i = 0; i < n; i++) {
+    tests.push({ title: `fails ${i}`, status: 'failed', category: 'failed', duration: 5, errors: ['E'.repeat(errorLength)], screenshots: [{ filename: `f-${i}.png` }] });
+  }
+  return {
+    verdict: 'FAIL',
+    counts: { total: tests.length, passed: passing, failed: n, skipped: 0, flaky: 0 },
+    run: { url: 'https://ci.example.com/runs/1' },
+    tests,
+  };
+}
+
+test('fitComment leaves a comment that fits alone', () => {
+  const r = bigReport(2);
+  const fitted = fitComment(r);
+  assert.equal(fitted.text, buildComment(r));
+  assert.equal(fitted.tests, r.tests);
+  assert.equal(fitted.omitted.count, 0);
+});
+
+test('fitComment shrinks the error blocks before dropping any row', () => {
+  const fitted = fitComment(bigReport(1, { errorLength: 100_000 }));
+  assert.ok(fitted.text.length <= COMMENT_BUDGET);
+  assert.equal(fitted.tests.length, 1);
+  assert.match(fitted.text, /truncated, 97000 more characters/);
+
+  const twelve = fitComment(bigReport(12));
+  assert.equal(twelve.tests.length, 12, '12 errors of 3000 fit once cut to 2000');
+  assert.ok(twelve.text.length <= COMMENT_BUDGET);
+});
+
+test('fitComment drops rows, passing ones first, and says how many', () => {
+  const r = bigReport(400, { passing: 50 });
+  const fitted = fitComment(r);
+  assert.ok(fitted.text.length <= COMMENT_BUDGET, `${fitted.text.length} characters`);
+  assert.ok(fitted.tests.length > 0 && fitted.tests.length < 450);
+  assert.ok(fitted.tests.every((t) => t.category === 'failed'), 'passing rows go first');
+  assert.equal(fitted.tests[0].title, 'fails 0', 'rows are dropped from the end');
+  assert.equal(fitted.omitted.count, 450 - fitted.tests.length);
+  assert.equal(fitted.omitted.failed, 400 - fitted.tests.length);
+  assert.ok(fitted.text.includes(`_${fitted.omitted.count} more tests not shown (${fitted.omitted.failed} failed) to keep this comment under Jira's size limit, see [the CI run|https://ci.example.com/runs/1]._`));
+  assert.ok(fitted.text.includes('50 of 450 tests passed, 400 failed'), 'the summary counts every test');
+  assert.ok(!fitted.text.includes('p-0.png'));
+});
+
+test('long titles are cut in the table', () => {
+  const out = buildComment({ verdict: 'PASS', counts: { total: 1, passed: 1, failed: 0, skipped: 0 }, tests: [{ title: 'x'.repeat(5000), status: 'passed', category: 'passed', duration: 1 }] });
+  assert.ok(out.length < 1000);
+  assert.ok(out.includes(`${'x'.repeat(300)}...|`));
 });

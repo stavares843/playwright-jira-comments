@@ -251,6 +251,14 @@ marked failed when anything sent to Jira fails.
 - Comments use the REST API v2 and wiki markup. Jira Cloud still accepts v2,
   and converts the markup for its new editor. Atlassian Document Format (v3) is
   not supported.
+- Jira rejects a comment longer than 32,767 characters, so the reporter keeps
+  each comment under about 30,000. It renders the comment before uploading
+  anything. If it is too long, the error blocks are cut shorter first; if that
+  is not enough, rows are left out (passing and skipped ones first, then
+  failures, from the end of the list) and replaced by a line such as "12 more
+  tests not shown (12 failed) ..., see the CI run". The summary line still
+  counts every test, and screenshots of rows left out are not uploaded. Titles
+  longer than 300 characters are cut.
 - One comment per issue per run. Results are not merged with earlier comments,
   and old comments and attachments are never edited or deleted.
 - When the same Playwright run uses several projects (browsers), each project's
