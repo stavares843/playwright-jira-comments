@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Playwright reporter that posts one Jira wiki markup comment per issue, with a results table, errors and inline screenshots",
   "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "lib",
     "README.md",
@@ -24,13 +32,13 @@
     "url": "git+https://github.com/stavares843/playwright-jira-comments.git"
   },
   "engines": {
-    "node": ">=18.18"
+    "node": ">=20"
   },
   "scripts": {
     "test": "node --test tests/*.test.js"
   },
   "peerDependencies": {
-    "@playwright/test": ">=1.40.0"
+    "@playwright/test": ">=1.42.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2"

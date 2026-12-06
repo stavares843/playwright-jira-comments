@@ -67,7 +67,7 @@ uploaded and embedded inline, not linked to a separate report.
 npm install --save-dev playwright-jira-comments
 ```
 
-Node 18.18 or newer, `@playwright/test` 1.40 or newer.
+Node 20 or newer, `@playwright/test` 1.42 or newer (the first version with test tags). TypeScript types for the options are included.
 
 ## Configure
 

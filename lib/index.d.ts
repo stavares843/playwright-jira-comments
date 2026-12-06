@@ -1,0 +1,63 @@
+import type { FullConfig, FullResult, Reporter, Suite } from '@playwright/test/reporter';
+
+declare namespace JiraCommentsReporter {
+  /** A transition id ('31' or 31) or a transition or status name ('Ready for Release'). */
+  type Transition = string | number;
+
+  interface Options {
+    /** Jira site URL, such as https://example.atlassian.net. Falls back to JIRA_BASE_URL. Must not contain credentials. */
+    baseUrl?: string;
+    /** What an issue key looks like. Default /[A-Z][A-Z0-9_]+-\d+/. */
+    keyPattern?: RegExp | string;
+    /** Allow-list of project keys, such as ['PROJ']. Keys of other projects are ignored. */
+    projects?: string[];
+    /** The annotation type that carries issue keys. Default 'jira'. */
+    annotationType?: string;
+    /** A skipped test makes its issue FAIL. Default true. */
+    partialIsFail?: boolean;
+    /** Transition to run after commenting, by verdict. */
+    transitions?: { pass?: Transition; fail?: Transition };
+    /** Reassign a failing issue: { accountId } on Cloud, { name } on Server/Data Center. */
+    assignOnFail?: { accountId: string } | { name: string };
+    /** Which image attachments to upload. Default 'all'. */
+    screenshots?: 'all' | 'failed' | 'none';
+    /** Embed images at this width instead of as thumbnails. */
+    imageWidth?: number;
+    /** Longest error message shown before it is cut. Default 3000. */
+    maxErrorLength?: number;
+    /** Wiki markup above the summary line. Default 'h3. Playwright results'. */
+    commentHeader?: string | ((info: { key: string; verdict: 'PASS' | 'FAIL'; counts: Counts }) => string);
+    /** Link to the CI run. Detected on GitHub Actions. */
+    runUrl?: string;
+    /** Write comments to disk and call nothing. Falls back to JIRA_DRY_RUN. */
+    dryRun?: boolean;
+    /** Where a dry run writes. Default 'jira-dry-run'. */
+    outputDir?: string;
+    /** Do nothing unless CI is set to a true value. Default false. */
+    onlyOnCI?: boolean;
+    /** Mark the Playwright run failed if anything sent to Jira fails. Default false. */
+    failOnJiraError?: boolean;
+    /** Milliseconds per Jira request. Default 30000. */
+    requestTimeout?: number;
+    /** Milliseconds for all Jira calls of the run together. Default 120000. */
+    totalTimeout?: number;
+  }
+
+  interface Counts {
+    total: number;
+    passed: number;
+    failed: number;
+    skipped: number;
+    notRun: number;
+    flaky: number;
+  }
+}
+
+declare class JiraCommentsReporter implements Reporter {
+  constructor(options?: JiraCommentsReporter.Options);
+  printsToStdio(): boolean;
+  onBegin(config: FullConfig, suite: Suite): void;
+  onEnd(result: FullResult): Promise<{ status?: FullResult['status'] } | undefined>;
+}
+
+export = JiraCommentsReporter;
