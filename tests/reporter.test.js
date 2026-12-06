@@ -40,6 +40,13 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pw-jira-comments-'));
 }
 
+/** A temporary folder removed when the test ends. */
+function tmpDirFor(t) {
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 function scenario() {
   return [
     makeTest({
@@ -851,6 +858,78 @@ test('a comment over the size limit is cut to fit, and dropped rows upload nothi
   assert.ok(uploads.length > 0 && uploads.length < 150);
   assert.equal(uploads.length, embedded.length, 'one upload per embedded image, none for dropped rows');
   assert.ok(out.log.some((l) => l.includes('rows left out')));
+});
+
+test('a baseUrl with a query string or a fragment is refused', async (t) => {
+  const out = captureConsole(t);
+  for (const bad of ['https://example.atlassian.net/?tenant=1', 'https://example.atlassian.net/#top']) {
+    assert.throws(() => new Reporter({ baseUrl: bad }), /baseUrl must not have a query string or a fragment/);
+  }
+  const jira = await withMock(t);
+  setEnv(t, { JIRA_BASE_URL: `${jira.url}/?x=1` });
+  await runReporter(new Reporter({}), scenario());
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.warn.some((l) => l.includes('query string or a fragment')));
+});
+
+test('a long title gives an upload name with a 40-character slug', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
+    makeTest({ title: `${'a'.repeat(100)} @PROJ-1`, results: [{ status: 'passed', attachments: [{ name: 's', contentType: 'image/png', body: PNG }] }] }),
+  ]);
+  const up = jira.requests.find((r) => r.path.endsWith('/attachments'));
+  const { filename } = parseMultipart(up.headers['content-type'], up.body)[0];
+  assert.match(filename, /^pwjc-[0-9a-f]{10}-a{40}-[0-9a-z]+-1\.png$/);
+});
+
+test('the note for a screenshot that was not uploaded shows the first 60 characters of its name', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t, { fail: { attachments: 413 } });
+  await runReporter(new Reporter({ baseUrl: jira.url }), [
+    makeTest({ title: 'a @PROJ-1', results: [{ status: 'passed', attachments: [{ name: 'n'.repeat(100), contentType: 'image/png', body: PNG }] }] }),
+  ]);
+  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment')).body.toString()).body;
+  assert.ok(body.includes(`_Screenshot "${'n'.repeat(60)}" could not be uploaded._`), body);
+});
+
+test('a prose annotation is quoted in the warning up to 80 characters', async (t) => {
+  const out = captureConsole(t);
+  const description = `see the notes ${'w'.repeat(200)}`;
+  await runReporter(new Reporter({ dryRun: true, outputDir: tmpDirFor(t) }), [
+    makeTest({ title: 'x', annotations: [{ type: 'jira', description }] }),
+  ]);
+  const line = out.warn.find((l) => l.includes('not a list of issue keys'));
+  assert.ok(line.includes(`"${description.slice(0, 80)}..."`), line);
+});
+
+test('the "not reported" warning lists only issues that had tests to report', { timeout: 20_000 }, async (t) => {
+  const out = captureConsole(t);
+  const hung = await startHangingServer();
+  t.after(() => hung.close());
+  await runReporter(new Reporter({ baseUrl: hung.url, requestTimeout: 300 }), [
+    makeTest({ title: 'first @PROJ-1' }),
+    makeTest({ title: 'second @PROJ-2' }),
+    makeTest({ title: 'never ran @PROJ-3', results: [] }),
+  ]);
+  const line = out.warn.find((l) => l.includes('not reported:'));
+  assert.ok(line.endsWith('not reported: PROJ-2'), line);
+});
+
+test('a dry run refuses a key that would not make one folder under outputDir', async (t) => {
+  const out = captureConsole(t);
+  const dir = tmpDirFor(t);
+  const outputDir = path.join(dir, 'out');
+  // A key pattern loose enough to accept "..", or a key with a path separator.
+  await runReporter(new Reporter({ dryRun: true, outputDir, keyPattern: /\.\.|[A-Z]\/[A-Z]|[A-Z]+-\d+/ }), [
+    makeTest({ title: 'up', tags: ['@..'] }),
+    makeTest({ title: 'nested', tags: ['@A/B'] }),
+    makeTest({ title: 'fine', tags: ['@PROJ-1'] }),
+  ]);
+  assert.ok(out.warn.some((l) => l.includes('".." cannot be used as a folder name')));
+  assert.ok(out.warn.some((l) => l.includes('"A/B" cannot be used as a folder name')));
+  assert.deepEqual(fs.readdirSync(dir), ['out'], 'nothing written next to outputDir');
+  assert.deepEqual(fs.readdirSync(outputDir), ['PROJ-1']);
 });
 
 test('an annotation that is prose, not a key list, is a warning and links nothing', async (t) => {
