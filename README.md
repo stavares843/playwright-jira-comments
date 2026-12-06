@@ -68,7 +68,8 @@ npm install --save-dev playwright-jira-comments
 ```
 
 Node 20 or newer, `@playwright/test` 1.42 or newer (the first version with test
-tags). TypeScript types for the options are included.
+tags). The package is written in TypeScript, and its types for the reporter
+and its options ship with it.
 
 ## Configure
 
@@ -443,6 +444,13 @@ marked failed when anything sent to Jira fails.
   test is its own row, prefixed with the project name.
 - Images larger than your Jira site's attachment limit are rejected by Jira and
   reported as a warning; the comment says which screenshot is missing.
+
+## Contributing
+
+The source is TypeScript in `src/`, compiled to `dist/` by `npm run build`.
+`npm test` builds the package, compiles the tests in `tests/` against the
+build, and runs them with `node --test`. The tests talk to a local mock Jira
+only, never to a real site.
 
 ## License
 
