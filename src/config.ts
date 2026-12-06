@@ -87,6 +87,8 @@ export function secretOptionsPassed(options: object = {}): string[] {
   return SECRET_OPTIONS.filter((k) => (options as Record<string, unknown>)[k] !== undefined);
 }
 
+export const NO_CREDENTIALS = 'no Jira credentials: set JIRA_EMAIL and JIRA_API_TOKEN (Cloud) or JIRA_PAT (Server/Data Center)';
+
 export type Credentials = { type: 'basic'; email: string; apiToken: string } | { type: 'bearer'; token: string };
 
 /** JIRA_EMAIL with JIRA_API_TOKEN wins over JIRA_PAT; notes are worth printing. */
@@ -106,7 +108,7 @@ export function resolveCredentials(env: Env): { credentials?: Credentials; notes
   if (email || apiToken) {
     return { error: `no Jira credentials: ${email ? 'JIRA_EMAIL' : 'JIRA_API_TOKEN'} is set but ${email ? 'JIRA_API_TOKEN' : 'JIRA_EMAIL'} is not`, notes };
   }
-  return { error: 'no Jira credentials: set JIRA_EMAIL and JIRA_API_TOKEN (Cloud) or JIRA_PAT (Server/Data Center)', notes };
+  return { error: NO_CREDENTIALS, notes };
 }
 
 /** Throw on the first option with a value of the wrong kind. Undefined values are skipped. */

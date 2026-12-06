@@ -1,6 +1,6 @@
 import test = require('node:test');
 import assert = require('node:assert/strict');
-import { buildComment, fitComment, cutMarkup, COMMENT_BUDGET, escapeText, codeBlockText, formatDuration, summaryLine, imageMacro, capHeader, MAX_HEADER, SHOT_REASONS } from '../dist/markup';
+import { buildComment, fitComment, cutToFit, COMMENT_BUDGET, escapeText, codeBlockText, formatDuration, summaryLine, imageMacro, MAX_HEADER, SHOT_REASONS } from '../dist/markup';
 import type { CommentReport, CommentTest } from '../dist/markup';
 import { isolateEnv } from './helpers/env';
 
@@ -222,52 +222,52 @@ test('the last-resort cut closes a {code} block it ends inside', () => {
   assert.equal((fitted.text.match(/\{code(:[^}]*)?\}/g) || []).length, 2, 'one block, opened and closed');
 });
 
-test('cutMarkup cuts at a line break and leaves text that fits alone', () => {
-  assert.equal(cutMarkup('short', 100), 'short');
+test('cutToFit cuts at a line break and leaves text that fits alone', () => {
+  assert.equal(cutToFit('short', 100, CUT), 'short');
   const text = `|row one|(/) passed|1s|\n|row two|(x) failed|2s|\n${'|row|x|1s|\n'.repeat(50)}`;
-  const out = cutMarkup(text, 120);
+  const out = cutToFit(text, 120, CUT);
   assert.ok(out.length <= 120);
   const body = out.slice(0, out.length - CUT.length - 1);
   assert.ok(body.split('\n').every((l) => /^\|.*\|$/.test(l)), 'no table row is split');
 });
 
-test('cutMarkup closes nested panel and code blocks, innermost first', () => {
+test('cutToFit closes nested panel and code blocks, innermost first', () => {
   const text = `{panel:title=Run}\nintro\n{code}\n${'x\n'.repeat(500)}{code}\n{panel}`;
-  const out = cutMarkup(text, 300);
+  const out = cutToFit(text, 300, CUT);
   assert.ok(out.length <= 300);
   assert.ok(out.endsWith(`\n{code}\n{panel}\n${CUT}`), out.slice(-80));
 });
 
-test('cutMarkup closes {noformat}, and a {panel} inside {code} is just text', () => {
-  const noformat = cutMarkup(`{noformat}\n${'y\n'.repeat(500)}{noformat}`, 200);
+test('cutToFit closes {noformat}, and a {panel} inside {code} is just text', () => {
+  const noformat = cutToFit(`{noformat}\n${'y\n'.repeat(500)}{noformat}`, 200, CUT);
   assert.ok(noformat.endsWith(`\n{noformat}\n${CUT}`));
-  const code = cutMarkup(`{code}\n{panel:title=x}\n${'z\n'.repeat(500)}{code}`, 200);
+  const code = cutToFit(`{code}\n{panel:title=x}\n${'z\n'.repeat(500)}{code}`, 200, CUT);
   assert.ok(code.endsWith(`\nz\n{code}\n${CUT}`), code.slice(-80));
 });
 
-test('cutMarkup leaves no half macro when there is no line break to cut at', () => {
-  const out = cutMarkup(`${'a'.repeat(50)} {color:#de350b}${'w'.repeat(400)}`, 100);
+test('cutToFit leaves no half macro when there is no line break to cut at', () => {
+  const out = cutToFit(`${'a'.repeat(50)} {color:#de350b}${'w'.repeat(400)}`, 100, CUT);
   assert.ok(out.length <= 100);
   assert.equal(out, `${'a'.repeat(50)} \n${CUT}`);
 });
 
-test('cutMarkup stays within a budget too small for its own note', () => {
-  assert.equal(cutMarkup('x'.repeat(100), CUT.length), CUT);
-  assert.equal(cutMarkup('x'.repeat(100), 10), '');
+test('cutToFit stays within a budget too small for its own note', () => {
+  assert.equal(cutToFit('x'.repeat(100), CUT.length, CUT), CUT);
+  assert.equal(cutToFit('x'.repeat(100), 10, CUT), '');
 });
 
 test('a long commentHeader is cut at a line break, with its blocks closed', () => {
   const lines = Array.from({ length: 500 }, (_, i) => `line ${i}`);
   const header = `h3. Results\n{panel}\n${lines.join('\n')}\n{panel}`;
-  const capped = capHeader(header);
+  const capped = cutToFit(header, MAX_HEADER);
   assert.ok(capped.length <= MAX_HEADER, `${capped.length} characters`);
   assert.ok(capped.endsWith('\n{panel}'), capped.slice(-40));
   const lastLine = capped.split('\n').slice(-2)[0];
   assert.match(lastLine, /^line \d+$/, 'the cut is at a line break');
   assert.ok(header.includes(`${lastLine}\n`));
   // One line with no break in it is cut at the cap.
-  assert.equal(capHeader('h'.repeat(5000)).length, MAX_HEADER);
-  assert.equal(capHeader('short'), 'short');
+  assert.equal(cutToFit('h'.repeat(5000), MAX_HEADER).length, MAX_HEADER);
+  assert.equal(cutToFit('short', MAX_HEADER), 'short');
 });
 
 test('a huge commentHeader leaves room for the results, and the comment stays within budget', () => {

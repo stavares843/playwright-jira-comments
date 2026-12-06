@@ -1,4 +1,4 @@
-import { redact } from './config';
+import { NO_CREDENTIALS, redact } from './config';
 import type { Credentials } from './config';
 
 export class JiraError extends Error {
@@ -59,7 +59,8 @@ export class JiraClient {
     maxRetryWait?: number;
     retryBaseDelay?: number;
   }) {
-    this.baseUrl = String(baseUrl).replace(/\/+$/, '');
+    // checkBaseUrl has already removed any trailing slash.
+    this.baseUrl = baseUrl;
     this.requestTimeout = requestTimeout;
     this.deadline = deadline;
     this.maxAttempts = Math.max(1, Math.floor(maxAttempts));
@@ -73,7 +74,7 @@ export class JiraClient {
     } else if (credentials && credentials.type === 'bearer' && credentials.token) {
       this.authorization = `Bearer ${credentials.token}`;
     } else {
-      throw new Error('no Jira credentials: set JIRA_EMAIL and JIRA_API_TOKEN (Cloud) or JIRA_PAT (Server/Data Center)');
+      throw new Error(NO_CREDENTIALS);
     }
   }
 
@@ -99,7 +100,7 @@ export class JiraClient {
       if (!retryable) throw error;
 
       let wait = retryAfter !== undefined ? retryAfter : this.retryBaseDelay * 2 ** (attempt - 1);
-      const remaining = this.deadline === undefined ? Infinity : this.deadline - Date.now();
+      const remaining = this.timeLeft();
       const giveUp = attempt >= this.maxAttempts
         ? `after ${attempt} attempt${attempt === 1 ? '' : 's'}`
         : waited + wait > this.maxRetryWait
@@ -123,7 +124,7 @@ export class JiraClient {
     if (this.stopped) {
       throw new JiraError(`${method} ${path} not sent: Jira calls stopped after an earlier problem (${this.stopped})`, { notSent: true });
     }
-    const remaining = this.deadline === undefined ? Infinity : this.deadline - Date.now();
+    const remaining = this.timeLeft();
     if (remaining <= 0) {
       this.stop('totalTimeout reached');
       throw new JiraError(`${method} ${path} not sent: totalTimeout reached`, { notSent: true });
@@ -187,8 +188,8 @@ export class JiraClient {
     return { data };
   }
 
-  issuePath(key: string, suffix: string): string {
-    return `/rest/api/2/issue/${encodeURIComponent(key)}/${suffix}`;
+  issuePath(key: string, suffix?: string): string {
+    return `/rest/api/2/issue/${encodeURIComponent(key)}${suffix ? `/${suffix}` : ''}`;
   }
 
   /** Upload one file. A failed upload never opens the breaker; the comment after it decides. */
@@ -208,13 +209,13 @@ export class JiraClient {
 
   /** The name of the issue's current status. */
   async getStatus(key: string): Promise<string | undefined> {
-    const data = await this.request('GET', `/rest/api/2/issue/${encodeURIComponent(key)}?fields=status`);
+    const data = await this.request('GET', `${this.issuePath(key)}?fields=status`);
     return data && data.fields && data.fields.status ? String(data.fields.status.name) : undefined;
   }
 
   /** The issue's attachments, as [{ id, filename }]. */
   async getAttachments(key: string): Promise<{ id: string | number; filename?: string }[]> {
-    const data = await this.request('GET', `/rest/api/2/issue/${encodeURIComponent(key)}?fields=attachment`);
+    const data = await this.request('GET', `${this.issuePath(key)}?fields=attachment`);
     return (data && data.fields && data.fields.attachment) || [];
   }
 

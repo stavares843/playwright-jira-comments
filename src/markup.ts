@@ -183,7 +183,7 @@ export interface CommentOptions {
 /** The wiki markup comment for one issue. */
 export function buildComment(report: CommentReport, options: CommentOptions = {}): string {
   const lines: string[] = [];
-  const header = options.header === undefined ? 'h3. Playwright results' : capHeader(options.header);
+  const header = options.header === undefined ? 'h3. Playwright results' : cutToFit(String(options.header), MAX_HEADER);
   if (header) lines.push(header);
 
   lines.push(summaryLine(report.verdict, report.counts));
@@ -232,22 +232,6 @@ export function buildComment(report: CommentReport, options: CommentOptions = {}
   }
 
   return lines.join('\n');
-}
-
-/** commentHeader cut at a line break to max, closing any block the cut leaves open. */
-export function capHeader(header: unknown, max: number = MAX_HEADER): string {
-  const text = String(header);
-  if (text.length <= max) return text;
-  let limit = max;
-  for (;;) {
-    let kept = text.slice(0, Math.max(0, limit));
-    const nl = kept.lastIndexOf('\n');
-    if (nl > 0) kept = kept.slice(0, nl);
-    else kept = kept.replace(/\{[^}\n]*$/, '');
-    const out = [kept, ...openBlockClosers(kept)].join('\n');
-    if (out.length <= max || limit <= 0) return out.slice(0, max);
-    limit -= out.length - max;
-  }
 }
 
 /** Room for upload-failure notes beyond their macros, so the render after uploads still fits. */
@@ -301,7 +285,7 @@ export function fitComment(
   }
   const maxErrors = ERROR_COUNTS[ERROR_COUNTS.length - 1];
   if (keepRows) {
-    const text = cutMarkup(render(report.tests, len, prior, maxErrors), budget);
+    const text = cutToFit(render(report.tests, len, prior, maxErrors), budget, CUT_NOTE);
     return { text, tests: report.tests, omitted: prior, maxErrorLength: len, maxErrors };
   }
 
@@ -330,7 +314,7 @@ export function fitComment(
   }
   const best = attempt(lo);
   const room = limit(best.tests);
-  if (best.text.length > room) best.text = cutMarkup(best.text, room);
+  if (best.text.length > room) best.text = cutToFit(best.text, room, CUT_NOTE);
   return best;
 }
 
@@ -354,20 +338,25 @@ function openBlockClosers(text: string): string[] {
   return stack.reverse().map((name) => `{${name}}`);
 }
 
-/** Cut at a line break to budget, ending with a note, and close open blocks so the note is not inside one. */
-export function cutMarkup(text: string, budget: number): string {
-  if (text.length <= budget) return text;
-  let limit = budget - CUT_NOTE.length - 1;
+/**
+ * Cut at a line break to max, closing blocks the cut leaves open, then add the trailer if given.
+ * When nothing fits beside the trailer, the trailer alone, or nothing.
+ */
+export function cutToFit(text: string, max: number, trailer?: string): string {
+  if (text.length <= max) return text;
+  const tail = trailer === undefined ? [] : [trailer];
+  let limit = trailer === undefined ? max : max - trailer.length - 1;
   for (;;) {
     let kept = text.slice(0, Math.max(0, limit));
     const nl = kept.lastIndexOf('\n');
     if (nl > 0) kept = kept.slice(0, nl);
     else kept = kept.replace(/\{[^}\n]*$/, ''); // no line break: do not leave half a macro
-    const closers = openBlockClosers(kept);
-    const out = [kept, ...closers, CUT_NOTE].join('\n');
-    if (out.length <= budget) return out;
-    // Nothing of the text fits next to the note: the note alone, or nothing.
-    if (limit <= 0) return CUT_NOTE.length <= budget ? CUT_NOTE : '';
-    limit -= out.length - budget;
+    const out = [kept, ...openBlockClosers(kept), ...tail].join('\n');
+    if (out.length <= max) return out;
+    if (limit <= 0) {
+      if (trailer === undefined) return out.slice(0, max);
+      return trailer.length <= max ? trailer : '';
+    }
+    limit -= out.length - max;
   }
 }
