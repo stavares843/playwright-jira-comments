@@ -225,11 +225,27 @@ posted, with a line saying which screenshot is missing.
 ## Transitions
 
 `transitions: { pass: 'Ready for Release', fail: 'To Do' }` moves the issue
-after the comment is posted. A value made of digits is used as the transition
-id directly. Any other value is looked up with
-`GET /rest/api/2/issue/{key}/transitions` and matched, ignoring case, against
-the transition name and then against the name of the status it leads to. If
-nothing matches, the warning lists the transitions that are available.
+after the comment is posted. For each issue the reporter:
+
+1. reads the issue's current status (`GET /rest/api/2/issue/{key}?fields=status`);
+2. stops there if the configured value is the name of that status, because the
+   issue is already where it should be (this is what a rerun finds);
+3. lists the transitions available from that status
+   (`GET /rest/api/2/issue/{key}/transitions`) and picks one: a value made of
+   digits is matched against the transition id, anything else against the
+   transition name and then the name of the status it leads to, ignoring case
+   and surrounding spaces;
+4. does nothing if that transition leads to the current status, and otherwise
+   posts it.
+
+If nothing matches, the warning names the current status and lists the
+transitions that are available. Give the name of the target status (`'To Do'`)
+rather than a transition id or transition name if you want reruns to be a
+no-op in every workflow: once an issue has moved, the transition that moved it
+is usually no longer offered, so only the status name can still be recognised.
+
+Transitions and reassignment are skipped when the results are incomplete; see
+[Tests that did not run](#tests-that-did-not-run) and [Sharding](#sharding).
 
 ## Dry run
 

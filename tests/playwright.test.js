@@ -80,9 +80,9 @@ test('real Playwright run posts comments, screenshots and transitions to the moc
 
   // PROJ-200 is linked by tag, passes, has no screenshots.
   const pass = jira.requests.filter((r) => r.key === 'PROJ-200');
-  assert.deepEqual(pass.map((r) => `${r.method} ${r.path.split('/').pop()}`), ['POST comment', 'GET transitions', 'POST transitions']);
+  assert.deepEqual(pass.map((r) => `${r.method} ${r.path.split('/').pop()}`), ['POST comment', 'GET PROJ-200', 'GET transitions', 'POST transitions']);
   assert.match(JSON.parse(pass[0].body.toString()).body, /\*PASS\*/);
-  assert.deepEqual(JSON.parse(pass[2].body.toString()), { transition: { id: '31' } });
+  assert.deepEqual(JSON.parse(pass[3].body.toString()), { transition: { id: '31' } });
 });
 
 test('real Playwright --list sends nothing to Jira', { timeout: 180_000 }, async (t) => {

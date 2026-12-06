@@ -196,12 +196,48 @@ test('transitions by name: looks up the id, then posts it', async (t) => {
   assert.deepEqual(JSON.parse(pass[1].body.toString()), { transition: { id: '31' } });
 });
 
-test('transitions by id skip the lookup', async (t) => {
+test('transitions by id are checked against the available ones, then posted', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: 41 } }), scenario());
-  const tr = jira.requests.filter((r) => r.path.endsWith('/transitions'));
-  assert.deepEqual(tr.map((r) => `${r.method} ${r.key}`), ['POST PROJ-123'], 'no transition for the passing issue, none configured');
+  const tr = jira.requests.filter((r) => r.path.endsWith('/transitions') || /issue\/[^/]+$/.test(r.path));
+  assert.deepEqual(tr.map((r) => `${r.method} ${r.key} ${r.path.split('/').pop()}`), [
+    'GET PROJ-123 PROJ-123', 'GET PROJ-123 transitions', 'POST PROJ-123 transitions',
+  ], 'no transition for the passing issue, none configured');
+  assert.equal(jira.statuses.get('PROJ-123'), 'To Do');
+});
+
+test('a rerun finds the issue already in the target status and does nothing', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const options = { baseUrl: jira.url, transitions: { pass: 'Ready for Release', fail: 'To Do' } };
+  await runReporter(new Reporter(options), scenario());
+  assert.equal(jira.statuses.get('PROJ-123'), 'To Do');
+  const before = jira.requests.length;
+  const result = await runReporter(new Reporter({ ...options, failOnJiraError: true }), scenario());
+  assert.equal(result, undefined, 'no Jira problem on the rerun');
+  const rerun = jira.requests.slice(before).filter((r) => r.path.includes('transitions') || /issue\/[^/]+$/.test(r.path));
+  assert.deepEqual(rerun.map((r) => `${r.method} ${r.key} ${r.path.split('/').pop()}`), ['GET PROJ-123 PROJ-123', 'GET PROJ-200 PROJ-200']);
+  assert.ok(out.log.some((l) => l.includes('PROJ-123') && l.includes('already in "To Do"')));
+});
+
+test('a rerun by transition name is a no-op when the transition still lists the current status as its target', async (t) => {
+  const out = captureConsole(t);
+  // a global transition, available from every status including its own target
+  const jira = await withMock(t, { status: 'To Do', listAll: true, transitions: [{ id: '51', name: ' Reopen ', to: { name: 'To Do' } }] });
+  const get = jira.requests;
+  await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: 'reopen', pass: '51' }, failOnJiraError: true }), scenario());
+  assert.equal(get.filter((r) => r.method === 'POST' && r.path.endsWith('/transitions')).length, 0);
+  assert.ok(out.log.filter((l) => l.includes('already in "To Do"')).length >= 1);
+});
+
+test('findTransition trims names before matching', () => {
+  const { findTransition } = require('../lib/jira-client');
+  const list = [{ id: '7', name: '  Passed QA ', to: { name: ' Done  ' } }];
+  assert.equal(findTransition(list, 'passed qa').id, '7');
+  assert.equal(findTransition(list, 'done').id, '7');
+  assert.equal(findTransition(list, ' 7 ').id, '7');
+  assert.equal(findTransition(list, '8'), null);
 });
 
 test('an unknown transition name is a warning that lists what is available', async (t) => {

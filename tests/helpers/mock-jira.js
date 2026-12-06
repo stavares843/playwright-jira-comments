@@ -8,9 +8,14 @@ const net = require('node:net');
  * answers the handful of endpoints the reporter calls. Nothing leaves the
  * machine.
  *
- * options.transitions: what GET .../transitions returns
+ * options.transitions: the workflow's transitions; GET .../transitions returns
+ *   the ones that do not lead to the issue's current status, and a POST
+ *   moves the issue to the transition's target status
+ * options.listAll: list every transition, also those into the current status
+ *   (a global transition)
+ * options.status: the status every issue starts in (default 'In QA')
  * options.fail: { [routeName]: statusCode } to make a route return an error
- *   routeName is one of attachments, comment, transitionsGet, transitionsPost, assignee
+ *   routeName is one of issue, attachments, comment, transitionsGet, transitionsPost, assignee
  */
 async function startMockJira(options = {}) {
   const requests = [];
@@ -20,6 +25,8 @@ async function startMockJira(options = {}) {
     { id: '41', name: 'Back to dev', to: { name: 'To Do' } },
   ];
   const fail = options.fail || {};
+  const statuses = new Map();
+  const statusOf = (key) => statuses.get(key) || options.status || 'In QA';
   let nextId = 10000;
 
   const server = http.createServer((req, res) => {
@@ -28,7 +35,7 @@ async function startMockJira(options = {}) {
     req.on('end', () => {
       const body = Buffer.concat(chunks);
       const url = new URL(req.url, 'http://localhost');
-      const m = url.pathname.match(/^\/rest\/api\/2\/issue\/([^/]+)\/(attachments|comment|transitions|assignee)$/);
+      const m = url.pathname.match(/^\/rest\/api\/2\/issue\/([^/]+)(?:\/(attachments|comment|transitions|assignee))?$/);
       const record = {
         method: req.method,
         path: url.pathname,
@@ -44,10 +51,13 @@ async function startMockJira(options = {}) {
       };
 
       if (!m) return send(404, { errorMessages: ['not found'] });
-      const route = m[2] === 'transitions' ? (req.method === 'GET' ? 'transitionsGet' : 'transitionsPost') : m[2];
+      const key = decodeURIComponent(m[1]);
+      const route = m[2] === 'transitions' ? (req.method === 'GET' ? 'transitionsGet' : 'transitionsPost') : (m[2] || 'issue');
       if (fail[route]) return send(fail[route], { errorMessages: [`mock ${route} failure`] });
 
       switch (route) {
+        case 'issue':
+          return send(200, { key, fields: { status: { name: statusOf(key) } } });
         case 'attachments': {
           const filename = (body.toString('latin1').match(/filename="([^"]+)"/) || [])[1];
           return send(200, [{ id: String(nextId++), filename }]);
@@ -55,9 +65,16 @@ async function startMockJira(options = {}) {
         case 'comment':
           return send(201, { id: String(nextId++), body: JSON.parse(body.toString('utf8')).body });
         case 'transitionsGet':
-          return send(200, { transitions });
-        case 'transitionsPost':
+          return send(200, { transitions: options.listAll ? transitions : transitions.filter((t) => !t.to || t.to.name !== statusOf(key)) });
+        case 'transitionsPost': {
+          const id = JSON.parse(body.toString('utf8')).transition.id;
+          const t = transitions.find((x) => String(x.id) === String(id));
+          if (!t || (!options.listAll && t.to && t.to.name === statusOf(key))) {
+            return send(400, { errorMessages: [`Transition id '${id}' is not valid for this issue.`] });
+          }
+          if (t.to) statuses.set(key, t.to.name);
           return send(204);
+        }
         case 'assignee':
           return send(204);
         default:
@@ -71,6 +88,7 @@ async function startMockJira(options = {}) {
   return {
     url: `http://127.0.0.1:${port}`,
     requests,
+    statuses,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
