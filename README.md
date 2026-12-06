@@ -4,6 +4,8 @@ A Playwright reporter that posts your test results to the Jira issues they
 cover: one comment per issue, in Jira wiki markup, with a results table, the
 error for each failure and the screenshots shown inline.
 
+![Terminal animation of playwright-jira-comments running](https://raw.githubusercontent.com/stavares843/playwright-jira-comments/main/docs/playwright-jira-comments.gif)
+
 Tag a test with an issue key:
 
 ```js
