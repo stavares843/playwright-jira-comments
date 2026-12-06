@@ -1,14 +1,13 @@
 import test = require('node:test');
 import assert = require('node:assert/strict');
 import fs = require('node:fs');
-import os = require('node:os');
 import path = require('node:path');
 import net = require('node:net');
 import http = require('node:http');
 import Reporter = require('../dist/index');
-import { startMockJira, startHangingServer, parseMultipart } from './helpers/mock-jira';
+import { startMockJira, startHangingServer, parseMultipart, commentBody, listen } from './helpers/mock-jira';
 import { makeTest, runReporter, PNG } from './helpers/fake-playwright';
-import { isolateEnv, setEnv } from './helpers/env';
+import { isolateEnv, setEnv, tmpDirFor } from './helpers/env';
 import type { Mock, MockOptions } from './helpers/mock-jira';
 
 import { parseRetryAfter, findTransition } from '../dist/jira-client';
@@ -18,15 +17,7 @@ isolateEnv();
 
 // Credentials come only from the environment. Every test gets these unless it
 // overrides them with setEnv().
-test.beforeEach(() => {
-  process.env.JIRA_EMAIL = 'qa@example.com';
-  process.env.JIRA_API_TOKEN = 'secret-token';
-});
-test.afterEach(() => {
-  delete process.env.JIRA_EMAIL;
-  delete process.env.JIRA_API_TOKEN;
-  delete process.env.JIRA_PAT;
-});
+test.beforeEach((t) => setEnv(t, { JIRA_EMAIL: 'qa@example.com', JIRA_API_TOKEN: 'secret-token', JIRA_PAT: undefined }));
 
 // Keep reporter output out of the test log, and let tests read it.
 function captureConsole(t: test.TestContext) {
@@ -36,16 +27,10 @@ function captureConsole(t: test.TestContext) {
   return lines;
 }
 
-function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'pw-jira-comments-'));
-}
-
-/** A temporary folder removed when the test ends. */
-function tmpDirFor(t: test.TestContext) {
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+/** The filenames of the uploads, in the order they were sent. */
+const uploadedNames = (jira: Mock) => jira.requests
+  .filter((r) => r.path.endsWith('/attachments'))
+  .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
 
 function scenario() {
   return [
@@ -110,8 +95,7 @@ test('uploads screenshots as multipart with the no-check header and Basic auth',
     assert.equal(parts[0].headers['content-type'], 'image/png');
     assert.deepEqual(parts[0].data, PNG);
   }
-  const names = uploads.map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
-  assert.equal(new Set(names).size, 2);
+  assert.equal(new Set(uploadedNames(jira)).size, 2);
 });
 
 test('posts one comment per issue, after the uploads, embedding the uploaded files', async (t) => {
@@ -127,12 +111,9 @@ test('posts one comment per issue, after the uploads, embedding the uploaded fil
 
   const c = comments.find((r) => r.key === 'PROJ-123')!;
   assert.equal(c.headers['content-type'], 'application/json');
-  const body = JSON.parse(c.body.toString('utf8')).body;
+  const body = commentBody(c);
 
-  const uploaded = jira.requests
-    .filter((r) => r.path.endsWith('/attachments'))
-    .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
-  for (const f of uploaded) assert.ok(body.includes(`!${f}|thumbnail!`), `comment embeds ${f}`);
+  for (const f of uploadedNames(jira)) assert.ok(body.includes(`!${f}|thumbnail!`), `comment embeds ${f}`);
 
   assert.match(body, /^h3\. Playwright results\n\(x\) \{color:#de350b\}\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
   assert.ok(body.includes('|checkout › pays with card|(/) passed|1.2s|'));
@@ -141,7 +122,7 @@ test('posts one comment per issue, after the uploads, embedding the uploaded fil
   assert.ok(!body.includes('\u001b'), 'ANSI codes are stripped');
   assert.ok(body.includes('{{checkout.spec.ts:22}}'));
 
-  const pass = JSON.parse(comments.find((r) => r.key === 'PROJ-200')!.body.toString('utf8')).body;
+  const pass = commentBody(comments.find((r) => r.key === 'PROJ-200')!);
   assert.match(pass, /\*PASS\*\{color\}: 1 of 1 test passed/);
 });
 
@@ -150,16 +131,10 @@ test('re-runs use new filenames, so attachments never collide', async (t) => {
   const jira = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
   await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
-  const names = jira.requests
-    .filter((r) => r.path.endsWith('/attachments'))
-    .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
+  const names = uploadedNames(jira);
   assert.equal(names.length, 4);
   assert.equal(new Set(names).size, 4);
 });
-
-const uploadedNames = (jira: Mock) => jira.requests
-  .filter((r) => r.path.endsWith('/attachments'))
-  .map((r) => parseMultipart(r.headers['content-type'], r.body)[0].filename);
 
 test('every upload starts with pwjc- and a per-test hash that stays the same across runs', async (t) => {
   captureConsole(t);
@@ -224,8 +199,7 @@ test('attachments: replace with a failed delete still uploads and comments, with
 
 test('a dry run with attachments: replace lists the prefixes it would delete', async (t) => {
   captureConsole(t);
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
   await runReporter(new Reporter({ dryRun: true, outputDir: dir, attachments: 'replace' }), scenario());
   const list = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-123', 'attachments.json'), 'utf8'));
   assert.equal(list.replaceAttachmentsStartingWith.length, 2);
@@ -241,13 +215,13 @@ test('a skipped test makes the issue FAIL by default, and not with partialIsFail
 
   const jira = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira.url, transitions: { pass: '31', fail: '41' } }), tests());
-  let body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  let body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.match(body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 0 failed, 1 skipped/);
   assert.deepEqual(JSON.parse(jira.requests.at(-1)!.body.toString()), { transition: { id: '41' } });
 
   const jira2 = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira2.url, partialIsFail: false, transitions: { pass: '31', fail: '41' } }), tests());
-  body = JSON.parse(jira2.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  body = commentBody(jira2.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.match(body, /\*PASS\*/);
   assert.deepEqual(JSON.parse(jira2.requests.at(-1)!.body.toString()), { transition: { id: '31' } });
 });
@@ -258,7 +232,7 @@ test('a test retried into a pass counts as passed and is marked flaky', async (t
   await runReporter(new Reporter({ baseUrl: jira.url }), [
     makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'boom' }] }, { status: 'passed' }] }),
   ]);
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.match(body, /\*PASS\*\{color\}: 1 of 1 test passed, 0 failed, 0 skipped, 1 flaky/);
   assert.ok(body.includes('passed (flaky, 1 retry)'));
 });
@@ -360,7 +334,7 @@ test('imageWidth, commentHeader as a function, and screenshots: failed', async (
   }), scenario());
   const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
   assert.equal(uploads.length, 1, 'only the failing test screenshot');
-  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!);
   assert.ok(body.startsWith('h2. Nightly run for PROJ-123: FAIL\n'));
   assert.match(body, /!pwjc-[0-9a-f]{10}-rejects-an-expired-card-proj-123-[a-z0-9]+-1\.png\|width=640!/);
 });
@@ -369,7 +343,7 @@ test('a failed upload still posts the comment, with a note in place of the image
   const out = captureConsole(t);
   const jira = await withMock(t, { fail: { attachments: 413 } });
   await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
-  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!);
   assert.ok(!body.includes('|thumbnail!'));
   assert.ok(body.includes('_Screenshot "screenshot" could not be uploaded._'));
   assert.ok(out.warn.some((l) => l.includes('HTTP 413')));
@@ -429,8 +403,7 @@ test('onlyOnCI sends nothing outside CI', async (t) => {
 test('dry run writes the comment and attachment list and calls nothing', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
 
   await runReporter(new Reporter({
     baseUrl: jira.url,
@@ -463,8 +436,7 @@ test('dry run writes the comment and attachment list and calls nothing', async (
 test('screenshots attached by path are read from disk', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
   const file = path.join(dir, 'test-failed-1.png');
   fs.writeFileSync(file, PNG);
   await runReporter(new Reporter({ baseUrl: jira.url }), [
@@ -556,9 +528,9 @@ test('a Jira answer that echoes the token is masked in the warning, and its deta
     res.writeHead(400, { 'Content-Type': 'text/html' });
     res.end(`<p>bad request, token tok-SECRET-123</p>${'x'.repeat(1000)}`);
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = await listen(server);
   t.after(() => new Promise<void>((resolve) => server.close(resolve)));
-  await runReporter(new Reporter({ baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}` }), [makeTest({ title: 'a @PROJ-1' })]);
+  await runReporter(new Reporter({ baseUrl: url }), [makeTest({ title: 'a @PROJ-1' })]);
   const line = out.warn.find((l) => l.includes('HTTP 400'))!;
   assert.ok(line, 'the answer is reported');
   assert.ok(line.includes('token ***'), line.slice(0, 200));
@@ -575,13 +547,12 @@ test('secrets in error messages and titles are masked in the comment, posted or 
   })];
   const jira = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira.url }), leaky());
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.ok(!body.includes('tok-SECRET-123') && !body.includes('hunter22'), body);
   assert.ok(body.includes('Bearer ***'));
   assert.ok(body.includes('https://***@app.example.com'));
 
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
   await runReporter(new Reporter({ dryRun: true, outputDir: dir }), leaky());
   const written = fs.readFileSync(path.join(dir, 'PROJ-1', 'comment.txt'), 'utf8');
   assert.ok(!written.includes('tok-SECRET-123') && !written.includes('hunter22'));
@@ -602,8 +573,7 @@ test('an http:// baseUrl to another host is a warning; loopback is not', async (
 test('a run where no test has results (--list) sends nothing', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t);
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
   const listed = () => [makeTest({ title: 'a @PROJ-1', results: [] }), makeTest({ title: 'b @PROJ-2', results: [] })];
   await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: '41' } }), listed());
   assert.equal(jira.requests.length, 0);
@@ -622,7 +592,7 @@ test('tests that did not run are their own category and block the transition', a
     makeTest({ title: 'd @PROJ-3' }),
   ]);
   assert.deepEqual(jira.requests.filter((r) => r.path.endsWith('/comment')).map((r) => r.key), ['PROJ-1', 'PROJ-3'], 'PROJ-2 had nothing that ran');
-  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-1' && r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.key === 'PROJ-1' && r.path.endsWith('/comment'))!);
   assert.match(body, /\*FAIL\*\{color\}: 0 of 2 tests passed, 1 failed, 0 skipped, 1 did not run\./);
   assert.ok(body.includes('|b @PROJ\\-1|(?) did not run|0ms|'));
   assert.match(body, /_Incomplete results: 1 linked test did not run\. The issue was not transitioned or reassigned\._/);
@@ -644,7 +614,7 @@ for (const status of ['interrupted', 'timedout']) {
       { status },
     );
     assert.deepEqual(jira.requests.map((r) => `${r.method} ${r.key} ${r.path.split('/').pop()}`), ['POST PROJ-1 comment', 'POST PROJ-2 comment']);
-    const body = JSON.parse(jira.requests[0].body.toString()).body;
+    const body = commentBody(jira.requests[0]);
     assert.match(body, /_Incomplete results: the run (was interrupted|hit its global timeout) before it finished\./);
     assert.ok(out.log.some((l) => l.includes('PROJ-1') && l.includes('no transition or reassignment')));
   });
@@ -652,8 +622,7 @@ for (const status of ['interrupted', 'timedout']) {
 
 test('a dry run records why the transition was held back', async (t) => {
   captureConsole(t);
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
   await runReporter(new Reporter({ dryRun: true, outputDir: dir, transitions: { fail: '41' } }), scenario(), { status: 'interrupted' });
   const list = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-123', 'attachments.json'), 'utf8'));
   assert.equal(list.transition, null);
@@ -721,7 +690,7 @@ test('uploads stop in time to leave room for every comment, estimated from the s
   const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments')).length;
   // Estimating from requestTimeout (30 s) would have left no time for any upload.
   assert.ok(uploads >= 3 && uploads < 12, `${uploads} uploads`);
-  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-1' && r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.key === 'PROJ-1' && r.path.endsWith('/comment'))!);
   assert.equal(body.split('could not be uploaded (time limit)').length - 1, 12 - uploads);
   assert.ok(out.warn.some((l) => l.includes(`PROJ-1: ${12 - uploads} screenshots were not uploaded, to leave time before totalTimeout (1200ms)`)));
   assert.ok(!out.warn.some((l) => l.includes('not reported')));
@@ -751,7 +720,7 @@ test('uploads that fail with a 5xx never open the circuit breaker: the comments 
   assert.equal(uploads.length, 6, 'both screenshots get their three attempts');
   const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!;
   assert.ok(comment, 'the comment is posted');
-  const body = JSON.parse(comment.body.toString()).body;
+  const body = commentBody(comment);
   assert.ok(body.includes('_Screenshot "screenshot" could not be uploaded._'));
   assert.ok(jira.requests.some((r) => r.key === 'PROJ-200' && r.path.endsWith('/comment')), 'later issues are reported');
   assert.ok(!out.warn.some((l) => l.includes('Jira calls stopped')));
@@ -762,7 +731,7 @@ test('an upload that gets no answer skips the issue\'s other screenshots, and th
   const jira = await withMock(t, { hang: ['attachments'] });
   await runReporter(new Reporter({ baseUrl: jira.url, requestTimeout: 300 }), scenario());
   assert.equal(jira.requests.filter((r) => r.path.endsWith('/attachments')).length, 1);
-  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!);
   assert.equal(body.split('could not be uploaded (Jira did not answer)').length - 1, 2);
   assert.ok(jira.requests.some((r) => r.key === 'PROJ-200' && r.path.endsWith('/comment')));
   assert.ok(out.warn.some((l) => l.includes('no answer within requestTimeout (300ms)')));
@@ -854,7 +823,7 @@ test('a comment over the size limit is cut to fit, and dropped rows upload nothi
   }
   await runReporter(new Reporter({ baseUrl: jira.url }), tests);
   const comment = jira.requests.find((r) => r.path.endsWith('/comment'))!;
-  const body = JSON.parse(comment.body.toString()).body;
+  const body = commentBody(comment);
   assert.ok(body.length <= 32_767, `comment is ${body.length} characters`);
   assert.match(body, /_\d+ more tests not shown \(\d+ failed\) to keep this comment under Jira's size limit, see the CI run\._/);
   const uploads = jira.requests.filter((r) => r.path.endsWith('/attachments'));
@@ -893,7 +862,7 @@ test('the note for a screenshot that was not uploaded shows the first 60 charact
   await runReporter(new Reporter({ baseUrl: jira.url }), [
     makeTest({ title: 'a @PROJ-1', results: [{ status: 'passed', attachments: [{ name: 'n'.repeat(100), contentType: 'image/png', body: PNG }] }] }),
   ]);
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.ok(body.includes(`_Screenshot "${'n'.repeat(60)}" could not be uploaded._`), body);
 });
 
@@ -956,7 +925,7 @@ test('a shard comments but never transitions or reassigns, and says why', async 
   );
   assert.deepEqual(jira.requests.filter((r) => !r.path.endsWith('/attachments')).map((r) => `${r.key} ${r.path.split('/').pop()}`), ['PROJ-123 comment', 'PROJ-200 comment']);
   assert.ok(out.log.some((l) => l.includes('running in shard 2 of 3') && l.includes('merge-reports')));
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.ok(body.includes('this is shard 2 of 3'));
 
   // shard 1 of 1 is the whole run
@@ -976,7 +945,7 @@ test('expectedShards holds back transitions when merge-reports merged fewer shar
     ['PROJ-123 comment', 'PROJ-200 comment'],
   );
   assert.ok(out.warn.some((l) => l.includes('2 of 3 expected shard reports were merged') && l.includes('not transitioned')));
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.ok(body.includes('2 of 3 expected shard reports were merged'));
 
   // All three merged: transitions run.
@@ -1025,7 +994,7 @@ test('a test that failed every retry shows the attempt count', async (t) => {
   await runReporter(new Reporter({ baseUrl: jira.url }), [
     makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'first' }] }, { status: 'timedOut', errors: [{ message: 'second' }] }, { status: 'failed', errors: [{ message: 'third' }] }] }),
   ]);
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.ok(body.includes('|(x) failed (all 3 attempts)|'));
   assert.ok(body.includes('{code}\nthird\n{code}'), 'the error of the final attempt');
 });
@@ -1036,7 +1005,7 @@ test('when the last attempt was interrupted, the error comes from the failed att
   await runReporter(new Reporter({ baseUrl: jira.url }), [
     makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'the real failure' }] }, { status: 'interrupted', errors: [] }] }),
   ], { status: 'interrupted' });
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.match(body, /\*FAIL\*\{color\}: 0 of 1 test passed, 1 failed/);
   assert.ok(body.includes('|(x) failed (last attempt interrupted)|'));
   assert.ok(body.includes('{code}\nthe real failure\n{code}'));
@@ -1046,14 +1015,13 @@ test('the Run line uses the run start time Playwright reports', async (t) => {
   captureConsole(t);
   const jira = await withMock(t);
   await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'a @PROJ-1' })], { startTime: new Date('2026-03-04T05:06:07.890Z') });
-  const body = JSON.parse(jira.requests.find((r) => r.path.endsWith('/comment'))!.body.toString()).body;
+  const body = commentBody(jira.requests.find((r) => r.path.endsWith('/comment'))!);
   assert.ok(body.includes('Run: 2026-03-04T05:06:07Z, took 5.0s'));
 });
 
 test('a dry run empties the issue folder first', async (t) => {
   captureConsole(t);
-  const dir = tmpDir();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tmpDirFor(t);
   fs.mkdirSync(path.join(dir, 'PROJ-123'));
   fs.writeFileSync(path.join(dir, 'PROJ-123', 'old-run-1.png'), PNG);
   fs.writeFileSync(path.join(dir, 'keep-me.txt'), 'not ours');

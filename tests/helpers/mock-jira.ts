@@ -79,32 +79,18 @@ export async function startMockJira(options: MockOptions = {}) {
       };
       const send = (status: number, data?: unknown) => (options.delay ? setTimeout(answer, options.delay, status, data) : answer(status, data));
 
-      if (del) {
-        if (script.attachmentDelete && script.attachmentDelete.length) {
-          const next = script.attachmentDelete.shift()!;
-          res.writeHead(next.status, next.headers || {});
-          return res.end();
-        }
-        if (fail.attachmentDelete) return send(fail.attachmentDelete, { errorMessages: ['mock attachmentDelete failure'] });
-        const id = decodeURIComponent(del[1]);
-        for (const list of attachments.values()) {
-          const i = list.findIndex((a) => a.id === id);
-          if (i !== -1) {
-            list.splice(i, 1);
-            return send(204);
-          }
-        }
-        return send(404, { errorMessages: [`The attachment with id '${id}' does not exist`] });
-      }
-      if (!m) return send(404, { errorMessages: ['not found'] });
-      const key = decodeURIComponent(m[1]);
-      const route = m[2] === 'transitions' ? (req.method === 'GET' ? 'transitionsGet' : 'transitionsPost') : (m[2] || 'issue');
+      const route: Route | undefined = del ? 'attachmentDelete'
+        : !m ? undefined
+          : m[2] === 'transitions' ? (req.method === 'GET' ? 'transitionsGet' : 'transitionsPost')
+            : (m[2] || 'issue') as Route;
+      if (!route) return send(404, { errorMessages: ['not found'] });
+      const key = record.key || '';
       if (script[route] && script[route]!.length) {
         const next = script[route]!.shift()!;
         res.writeHead(next.status, { 'Content-Type': 'application/json', ...(next.headers || {}) });
         return res.end(JSON.stringify({ errorMessages: [`mock ${route} answer ${next.status}`] }));
       }
-      if ((options.hang || []).includes(route as Route)) return undefined;
+      if ((options.hang || []).includes(route)) return undefined;
       if (fail[route]) return send(fail[route], { errorMessages: [`mock ${route} failure`] });
 
       switch (route) {
@@ -131,16 +117,25 @@ export async function startMockJira(options: MockOptions = {}) {
         }
         case 'assignee':
           return send(204);
+        case 'attachmentDelete': {
+          const id = del ? decodeURIComponent(del[1]) : '';
+          for (const list of attachments.values()) {
+            const i = list.findIndex((a) => a.id === id);
+            if (i !== -1) {
+              list.splice(i, 1);
+              return send(204);
+            }
+          }
+          return send(404, { errorMessages: [`The attachment with id '${id}' does not exist`] });
+        }
         default:
           return send(404, {});
       }
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: await listen(server),
     requests,
     statuses,
     attachments,
@@ -152,6 +147,17 @@ export async function startMockJira(options: MockOptions = {}) {
 }
 
 export type Mock = Awaited<ReturnType<typeof startMockJira>>;
+
+/** The posted comment's text, from a recorded comment request. */
+export function commentBody(record: MockRecord): string {
+  return JSON.parse(record.body.toString('utf8')).body;
+}
+
+/** Listen on a free loopback port; returns the server's URL. */
+export async function listen(server: { listen(port: number, host: string, callback: () => void): unknown; address(): unknown }): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
 
 /** Split a multipart/form-data body into its parts. */
 export interface Part {
@@ -201,10 +207,8 @@ export async function startHangingServer() {
     socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: await listen(server),
     get connections() { return connections; },
     close: () => new Promise<void>((resolve) => {
       for (const s of sockets) s.destroy();

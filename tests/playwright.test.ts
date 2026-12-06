@@ -3,12 +3,10 @@
 
 import test = require('node:test');
 import assert = require('node:assert/strict');
-import fs = require('node:fs');
-import os = require('node:os');
 import path = require('node:path');
 import { spawn } from 'node:child_process';
-import { startMockJira, parseMultipart } from './helpers/mock-jira';
-import { isolateEnv } from './helpers/env';
+import { startMockJira, parseMultipart, commentBody } from './helpers/mock-jira';
+import { isolateEnv, tmpDirFor } from './helpers/env';
 
 isolateEnv();
 
@@ -33,8 +31,7 @@ function runPlaywright(env: Record<string, string>, args: string[] = []): Promis
 async function setup(t: test.TestContext) {
   const jira = await startMockJira();
   t.after(() => jira.close());
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-jira-comments-run-'));
-  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const outDir = tmpDirFor(t);
   const env = {
     JIRA_BASE_URL: jira.url,
     JIRA_EMAIL: 'qa@example.com',
@@ -63,7 +60,7 @@ test('real Playwright run posts comments, screenshots and transitions to the moc
   });
 
   const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!;
-  const body = JSON.parse(comment!.body.toString('utf8')).body;
+  const body = commentBody(comment!);
   assert.match(body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
   assert.match(body, /\|checkout › shows the total\|\(\/\) passed\|[\d.]+m?s\|/);
   assert.match(body, /\|checkout › applies a \\\{discount\\\} code \\\[PROJ\\-123\\\]\|\(x\) failed\|/);
@@ -78,7 +75,7 @@ test('real Playwright run posts comments, screenshots and transitions to the moc
   // PROJ-200 is linked by tag, passes, has no screenshots.
   const pass = jira.requests.filter((r) => r.key === 'PROJ-200');
   assert.deepEqual(pass.map((r) => `${r.method} ${r.path.split('/').pop()}`), ['POST comment', 'GET PROJ-200', 'GET transitions', 'POST transitions']);
-  assert.match(JSON.parse(pass[0].body.toString()).body, /\*PASS\*/);
+  assert.match(commentBody(pass[0]), /\*PASS\*/);
   assert.deepEqual(JSON.parse(pass[3].body.toString()), { transition: { id: '31' } });
 });
 
@@ -99,7 +96,7 @@ test('real Playwright --max-failures: an issue whose tests did not run gets noth
 
   // Both PROJ-123 tests ran before the run stopped, so its evidence is complete.
   const comment = jira.requests.find((r) => r.key === 'PROJ-123' && r.path.endsWith('/comment'))!;
-  assert.match(JSON.parse(comment.body.toString()).body, /\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
+  assert.match(commentBody(comment), /\*FAIL\*\{color\}: 1 of 2 tests passed, 1 failed, 0 skipped\./);
   const posted = jira.requests.filter((r) => r.key === 'PROJ-123' && r.method === 'POST' && r.path.endsWith('/transitions'));
   assert.deepEqual(posted.map((r) => JSON.parse(r.body.toString())), [{ transition: { id: '41' } }]);
 });

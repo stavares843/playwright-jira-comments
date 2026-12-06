@@ -32,8 +32,7 @@ declare module 'node:test' {
     type Fn = (t: TestContext) => unknown;
     function before(fn: () => unknown): void;
     function after(fn: () => unknown): void;
-    function beforeEach(fn: () => unknown): void;
-    function afterEach(fn: () => unknown): void;
+    function beforeEach(fn: (t: TestContext) => unknown): void;
   }
   export = test;
 }
