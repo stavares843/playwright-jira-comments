@@ -337,7 +337,10 @@ marked failed when anything sent to Jira fails.
 - Titles, file names and notes are escaped for wiki markup: the characters
   with a meaning in markup (`| { } [ ] * _ + ^ ~ ? ! # -`) get a backslash, a
   backslash becomes `&#92;`, and emoticon shortcuts such as `(y)`, `(i)`, `(/)`
-  and `:)` are broken with an HTML entity so they do not turn into icons. Error
+  and `:)` are broken with an HTML entity so they do not turn into icons. An
+  `http://` or `https://` URL is left as it is, so Jira still links it; it
+  ends at a space, `|`, `[`, `]`, `{`, `}` or a backslash, and punctuation
+  right after it (`.`, `,`, a `)` it did not open) is not part of it. Error
   messages go inside `{code}` blocks unescaped, except that a `{code` or
   `{noformat` inside them gets a zero-width space so it cannot close the block. These rules were checked
   against Atlassian's wiki markup documentation; they have not been verified

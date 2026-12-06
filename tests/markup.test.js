@@ -35,6 +35,24 @@ test('escapeText keeps emoticon shortcuts from rendering as icons', () => {
   assert.equal(escapeText('(yes) a:b c;d https://x.example'), '(yes) a:b c;d https://x.example', 'leaves look-alikes alone');
 });
 
+test('escapeText leaves http(s) URLs alone so Jira still links them', () => {
+  assert.equal(
+    escapeText('see https://ci.example.com/my_job/run-1?a=b#x_y for *details*'),
+    'see https://ci.example.com/my_job/run-1?a=b#x_y for \\*details\\*',
+  );
+  assert.equal(escapeText('HTTP://Example.com/a_b'), 'HTTP://Example.com/a_b');
+  assert.equal(escapeText('two http://a.example/x_1 and https://b.example/y_2'), 'two http://a.example/x_1 and https://b.example/y_2');
+});
+
+test('escapeText ends a URL at a cell or link boundary and before trailing punctuation', () => {
+  assert.equal(escapeText('https://a.example/x_y|next_cell'), 'https://a.example/x_y\\|next\\_cell');
+  assert.equal(escapeText('[https://a.example/x_y]'), '\\[https://a.example/x_y\\]');
+  assert.equal(escapeText('go to https://a.example/x_y.'), 'go to https://a.example/x_y.');
+  assert.equal(escapeText('done (https://a.example/x_y)!'), 'done (https://a.example/x_y)\\!');
+  assert.equal(escapeText('wiki https://en.example/A_(b)'), 'wiki https://en.example/A_(b)');
+  assert.equal(escapeText('not a url: ftp_x www.a_b.com'), 'not a url: ftp\\_x www.a\\_b.com');
+});
+
 test('escapeText turns a backslash into an entity, so it is not read as an escape or a line break', () => {
   assert.equal(escapeText('C:\\temp\\x'), 'C:&#92;temp&#92;x');
   assert.equal(escapeText('a\\\\b'), 'a&#92;&#92;b');
