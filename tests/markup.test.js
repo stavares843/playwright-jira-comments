@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const {
   buildComment,
   fitComment,
+  cutMarkup,
   COMMENT_BUDGET,
   escapeText,
   codeBlockText,
@@ -201,4 +202,44 @@ test('long titles are cut in the table', () => {
   const out = buildComment({ verdict: 'PASS', counts: { total: 1, passed: 1, failed: 0, skipped: 0 }, tests: [{ title: 'x'.repeat(5000), status: 'passed', category: 'passed', duration: 1 }] });
   assert.ok(out.length < 1000);
   assert.ok(out.includes(`${'x'.repeat(300)}...|`));
+});
+
+const CUT = "_(comment cut to fit Jira's size limit)_";
+
+test('the last-resort cut closes a {code} block it ends inside', () => {
+  const lines = Array.from({ length: 200 }, (_, i) => `at frame ${i} (file.js:${i}:1)`);
+  const header = `h3. Results\n{code:java}\n${lines.join('\n')}\n{code}`;
+  const fitted = fitComment(bigReport(3), { header }, 1000);
+  assert.ok(fitted.text.length <= 1000, `${fitted.text.length} characters`);
+  assert.ok(fitted.text.endsWith(`\n{code}\n${CUT}`), fitted.text.slice(-120));
+  assert.equal((fitted.text.match(/\{code(:[^}]*)?\}/g) || []).length, 2, 'one block, opened and closed');
+});
+
+test('cutMarkup cuts at a line break and leaves text that fits alone', () => {
+  assert.equal(cutMarkup('short', 100), 'short');
+  const text = `|row one|(/) passed|1s|\n|row two|(x) failed|2s|\n${'|row|x|1s|\n'.repeat(50)}`;
+  const out = cutMarkup(text, 120);
+  assert.ok(out.length <= 120);
+  const body = out.slice(0, out.length - CUT.length - 1);
+  assert.ok(body.split('\n').every((l) => /^\|.*\|$/.test(l)), 'no table row is split');
+});
+
+test('cutMarkup closes nested panel and code blocks, innermost first', () => {
+  const text = `{panel:title=Run}\nintro\n{code}\n${'x\n'.repeat(500)}{code}\n{panel}`;
+  const out = cutMarkup(text, 300);
+  assert.ok(out.length <= 300);
+  assert.ok(out.endsWith(`\n{code}\n{panel}\n${CUT}`), out.slice(-80));
+});
+
+test('cutMarkup closes {noformat}, and a {panel} inside {code} is just text', () => {
+  const noformat = cutMarkup(`{noformat}\n${'y\n'.repeat(500)}{noformat}`, 200);
+  assert.ok(noformat.endsWith(`\n{noformat}\n${CUT}`));
+  const code = cutMarkup(`{code}\n{panel:title=x}\n${'z\n'.repeat(500)}{code}`, 200);
+  assert.ok(code.endsWith(`\nz\n{code}\n${CUT}`), code.slice(-80));
+});
+
+test('cutMarkup leaves no half macro when there is no line break to cut at', () => {
+  const out = cutMarkup(`${'a'.repeat(50)} {color:#de350b}${'w'.repeat(400)}`, 100);
+  assert.ok(out.length <= 100);
+  assert.equal(out, `${'a'.repeat(50)} \n${CUT}`);
 });

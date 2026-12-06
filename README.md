@@ -352,7 +352,10 @@ marked failed when anything sent to Jira fails.
   failures, from the end of the list) and replaced by a line such as "12 more
   tests not shown (12 failed) ..., see the CI run". The summary line still
   counts every test, and screenshots of rows left out are not uploaded. Titles
-  longer than 300 characters are cut.
+  longer than 300 characters are cut. If even that is too long (a very long
+  `commentHeader`, for example), the comment is cut at a line break, any
+  `{code}`, `{noformat}` or `{panel}` block left open is closed, and a note
+  says the comment was cut.
 - One comment per issue per run. Results are not merged with earlier comments,
   and old comments and attachments are never edited or deleted.
 - When the same Playwright run uses several projects (browsers), each project's
