@@ -15,7 +15,13 @@ const net = require('node:net');
  *   (a global transition)
  * options.status: the status every issue starts in (default 'In QA')
  * options.fail: { [routeName]: statusCode } to make a route return an error
- *   routeName is one of issue, attachments, comment, transitionsGet, transitionsPost, assignee
+ *   routeName is one of issue, attachments, comment, transitionsGet, transitionsPost, assignee,
+ *   attachmentDelete
+ * options.script: { [routeName]: [{ status, headers }] } answers given, in
+ *   order, to the first calls of that route before it behaves normally (for
+ *   429 and 5xx answers with a Retry-After header)
+ * options.attachments: { [key]: [{ id, filename }] } attachments the issues
+ *   already have; uploads are added and DELETE /attachment/{id} removes them
  */
 async function startMockJira(options = {}) {
   const requests = [];
@@ -25,6 +31,12 @@ async function startMockJira(options = {}) {
     { id: '41', name: 'Back to dev', to: { name: 'To Do' } },
   ];
   const fail = options.fail || {};
+  const script = Object.fromEntries(Object.entries(options.script || {}).map(([k, v]) => [k, [...v]]));
+  const attachments = new Map(Object.entries(options.attachments || {}).map(([k, v]) => [k, [...v]]));
+  const attachmentsOf = (key) => {
+    if (!attachments.has(key)) attachments.set(key, []);
+    return attachments.get(key);
+  };
   const statuses = new Map();
   const statusOf = (key) => statuses.get(key) || options.status || 'In QA';
   let nextId = 10000;
@@ -36,12 +48,15 @@ async function startMockJira(options = {}) {
       const body = Buffer.concat(chunks);
       const url = new URL(req.url, 'http://localhost');
       const m = url.pathname.match(/^\/rest\/api\/2\/issue\/([^/]+)(?:\/(attachments|comment|transitions|assignee))?$/);
+      const del = req.method === 'DELETE' && url.pathname.match(/^\/rest\/api\/2\/attachment\/([^/]+)$/);
       const record = {
         method: req.method,
         path: url.pathname,
+        query: url.search,
         key: m ? decodeURIComponent(m[1]) : undefined,
         headers: req.headers,
         body,
+        at: Date.now(),
       };
       requests.push(record);
 
@@ -50,17 +65,41 @@ async function startMockJira(options = {}) {
         res.end(data === undefined ? undefined : JSON.stringify(data));
       };
 
+      if (del) {
+        if (script.attachmentDelete && script.attachmentDelete.length) {
+          const next = script.attachmentDelete.shift();
+          res.writeHead(next.status, next.headers || {});
+          return res.end();
+        }
+        if (fail.attachmentDelete) return send(fail.attachmentDelete, { errorMessages: ['mock attachmentDelete failure'] });
+        const id = decodeURIComponent(del[1]);
+        for (const list of attachments.values()) {
+          const i = list.findIndex((a) => a.id === id);
+          if (i !== -1) {
+            list.splice(i, 1);
+            return send(204);
+          }
+        }
+        return send(404, { errorMessages: [`The attachment with id '${id}' does not exist`] });
+      }
       if (!m) return send(404, { errorMessages: ['not found'] });
       const key = decodeURIComponent(m[1]);
       const route = m[2] === 'transitions' ? (req.method === 'GET' ? 'transitionsGet' : 'transitionsPost') : (m[2] || 'issue');
+      if (script[route] && script[route].length) {
+        const next = script[route].shift();
+        res.writeHead(next.status, { 'Content-Type': 'application/json', ...(next.headers || {}) });
+        return res.end(JSON.stringify({ errorMessages: [`mock ${route} answer ${next.status}`] }));
+      }
       if (fail[route]) return send(fail[route], { errorMessages: [`mock ${route} failure`] });
 
       switch (route) {
         case 'issue':
-          return send(200, { key, fields: { status: { name: statusOf(key) } } });
+          return send(200, { key, fields: { status: { name: statusOf(key) }, attachment: attachmentsOf(key) } });
         case 'attachments': {
           const filename = (body.toString('latin1').match(/filename="([^"]+)"/) || [])[1];
-          return send(200, [{ id: String(nextId++), filename }]);
+          const record = { id: String(nextId++), filename };
+          attachmentsOf(key).push(record);
+          return send(200, [record]);
         }
         case 'comment':
           return send(201, { id: String(nextId++), body: JSON.parse(body.toString('utf8')).body });
@@ -89,6 +128,7 @@ async function startMockJira(options = {}) {
     url: `http://127.0.0.1:${port}`,
     requests,
     statuses,
+    attachments,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

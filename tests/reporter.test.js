@@ -11,6 +11,7 @@ const Reporter = require('../lib/index');
 const { startMockJira, startHangingServer, parseMultipart } = require('./helpers/mock-jira');
 const { makeTest, runReporter, PNG } = require('./helpers/fake-playwright');
 const { isolateEnv, setEnv } = require('./helpers/env');
+const { parseRetryAfter } = require('../lib/jira-client');
 
 isolateEnv();
 
@@ -563,19 +564,90 @@ test('a request timeout opens the circuit breaker, so one hung call is the only 
   assert.ok(out.warn.some((l) => l.includes('no answer within requestTimeout (300ms)')));
 });
 
-test('a 5xx opens the circuit breaker; later issues are not contacted', async (t) => {
+test('a 5xx that outlasts the retries opens the circuit breaker; later issues are not contacted', async (t) => {
   const out = captureConsole(t);
   const jira = await withMock(t, { fail: { attachments: 503 } });
-  await runReporter(new Reporter({ baseUrl: jira.url }), scenario());
-  assert.deepEqual(jira.requests.map((r) => `${r.key} ${r.path.split('/').pop()}`), ['PROJ-123 attachments']);
-  assert.ok(out.warn.some((l) => l.includes('HTTP 503')));
+  await runReporter(new Reporter({ baseUrl: jira.url, retryBaseDelay: 10 }), scenario());
+  assert.deepEqual(
+    jira.requests.map((r) => `${r.key} ${r.path.split('/').pop()}`),
+    ['PROJ-123 attachments', 'PROJ-123 attachments', 'PROJ-123 attachments'],
+    'three attempts by default, then nothing more',
+  );
+  assert.ok(out.warn.some((l) => l.includes('HTTP 503') && l.includes('gave up after 3 attempts')));
   assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-200')));
+});
+
+test('maxAttempts: 1 turns retries off', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t, { fail: { attachments: 503 } });
+  await runReporter(new Reporter({ baseUrl: jira.url, maxAttempts: 1 }), scenario());
+  assert.equal(jira.requests.length, 1);
+});
+
+test('a 429 with Retry-After in seconds is waited for, then the call goes through', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t, { script: { comment: [{ status: 429, headers: { 'Retry-After': '1' } }] } });
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'one @PROJ-1' })]);
+  const comments = jira.requests.filter((r) => r.path.endsWith('/comment'));
+  assert.equal(comments.length, 2);
+  assert.ok(comments[1].at - comments[0].at >= 900, `waited ${comments[1].at - comments[0].at}ms`);
+});
+
+test('a 503 with Retry-After as an HTTP date is retried, and the run goes on', async (t) => {
+  const out = captureConsole(t);
+  const when = new Date(Date.now() + 1000).toUTCString();
+  const jira = await withMock(t, { script: { attachments: [{ status: 503, headers: { 'Retry-After': when } }] } });
+  assert.equal(await runReporter(new Reporter({ baseUrl: jira.url, failOnJiraError: true }), scenario()), undefined);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/attachments')).length, 3);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/comment')).length, 2);
+  assert.equal(out.warn.length, 0);
+});
+
+test('a Retry-After longer than maxRetryWait is not waited for', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t, { script: { comment: [{ status: 429, headers: { 'Retry-After': '3600' } }] } });
+  const started = Date.now();
+  await runReporter(new Reporter({ baseUrl: jira.url }), [makeTest({ title: 'one @PROJ-1' }), makeTest({ title: 'two @PROJ-2' })]);
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(jira.requests.filter((r) => r.path.endsWith('/comment')).length, 1);
+  assert.ok(out.warn.some((l) => l.includes('HTTP 429') && l.includes('over maxRetryWait')));
+  assert.ok(out.warn.some((l) => l.includes('not reported: PROJ-2')), 'a 429 that does not clear stops later calls');
+});
+
+test('backoff without Retry-After doubles from retryBaseDelay', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t, { script: { comment: [{ status: 502 }, { status: 500 }] } });
+  await runReporter(new Reporter({ baseUrl: jira.url, retryBaseDelay: 100 }), [makeTest({ title: 'one @PROJ-1' })]);
+  const at = jira.requests.filter((r) => r.path.endsWith('/comment')).map((r) => r.at);
+  assert.equal(at.length, 3);
+  assert.ok(at[1] - at[0] >= 90 && at[2] - at[1] >= 190, `gaps ${at[1] - at[0]}ms, ${at[2] - at[1]}ms`);
+});
+
+test('a 4xx other than 429 is never retried', async (t) => {
+  captureConsole(t);
+  for (const status of [400, 401, 403, 404, 409]) {
+    const jira = await withMock(t, { fail: { comment: status } });
+    await runReporter(new Reporter({ baseUrl: jira.url, retryBaseDelay: 1 }), [makeTest({ title: 'one @PROJ-1' })]);
+    assert.equal(jira.requests.filter((r) => r.path.endsWith('/comment')).length, 1, `HTTP ${status}`);
+  }
+});
+
+test('parseRetryAfter reads seconds and HTTP dates', () => {
+  const now = Date.parse('Sun, 06 Dec 2026 12:00:00 GMT');
+  assert.equal(parseRetryAfter('5', now), 5000);
+  assert.equal(parseRetryAfter(' 0 ', now), 0);
+  assert.equal(parseRetryAfter('Sun, 06 Dec 2026 12:00:30 GMT', now), 30_000);
+  assert.equal(parseRetryAfter('Sun, 06 Dec 2026 11:00:00 GMT', now), 0, 'a date in the past means now');
+  assert.equal(parseRetryAfter('soon', now), undefined);
+  assert.equal(parseRetryAfter(null, now), undefined);
 });
 
 test('invalid options stop the run at startup, in the constructor', () => {
   assert.throws(() => new Reporter({ totalTimeout: '2m' }), /invalid option: totalTimeout must be a positive number/);
   assert.throws(() => new Reporter({ requestTimeout: 0 }), /requestTimeout must be a positive number/);
   assert.throws(() => new Reporter({ screenshots: 'some' }), /screenshots must be 'all', 'failed' or 'none'/);
+  assert.throws(() => new Reporter({ maxAttempts: 0 }), /maxAttempts must be a whole number of 1 or more/);
+  assert.throws(() => new Reporter({ maxRetryWait: -1 }), /maxRetryWait must be a number of milliseconds/);
   assert.throws(() => new Reporter({ keyPattern: '^A-\\d+|^B-\\d+' }), /keyPattern must not contain/);
   assert.throws(() => new Reporter({ projects: 'PROJ' }), /projects must be an array/);
   assert.throws(() => new Reporter({ baseUrl: 'https://u:hunter22@jira.example.com' }), (e) => !e.message.includes('hunter22'));

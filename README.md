@@ -144,6 +144,9 @@ found after the tests.
 | `failOnJiraError` | `false` | Mark the Playwright run as failed if anything sent to Jira fails. |
 | `requestTimeout` | `30000` | Milliseconds per Jira request. |
 | `totalTimeout` | `120000` | Milliseconds for all Jira calls of the run together. After that, nothing more is sent. |
+| `maxAttempts` | `3` | Tries per Jira call when Jira answers 429 or 5xx, the first one included. `1` turns retries off. See [Retries](#retries). |
+| `maxRetryWait` | `30000` | Milliseconds one call may spend waiting between retries, in total. A `Retry-After` that would go over it is not waited for. |
+| `retryBaseDelay` | `1000` | Milliseconds before the first retry when Jira sends no `Retry-After`; doubled for each retry after that. |
 
 ## Linking tests to issues
 
@@ -305,11 +308,26 @@ or network error, and the run keeps the result your tests earned.
 
 A 4xx answer is about one call (a wrong issue key, a missing permission), so
 the other issues are still reported. A network error, a request that gets no
-answer within `requestTimeout`, or a 5xx answer means Jira itself is in
-trouble, so the reporter stops there: no further calls are made, and one
-warning lists the issues that were not reported. `totalTimeout` (two minutes by
+answer within `requestTimeout`, or a 429 or 5xx answer that is still there
+after the [retries](#retries) means Jira itself is in trouble, so the reporter
+stops there: no further calls are made, and one warning lists the issues that
+were not reported. `totalTimeout` (two minutes by
 default) caps the time spent on Jira for the whole run, so a Jira that accepts
 connections but never answers cannot hold up the end of a CI job.
+
+### Retries
+
+A 429 (rate limited) or 5xx answer is retried, up to `maxAttempts` tries per
+call (3 by default). Between tries the reporter waits as long as Jira's
+`Retry-After` header asks, in seconds or as an HTTP date; without the header it
+waits `retryBaseDelay` (1 second), then twice that, and so on. It gives up
+early, without waiting, when the wait would take the call's total waiting past
+`maxRetryWait` (30 seconds) or the run past `totalTimeout`. Any other 4xx
+(400, 401, 403, 404 and so on) is never retried, and neither is a network error
+or a request timeout.
+
+A retried upload or comment can, in rare cases, appear twice: if Jira saved it
+and then answered 5xx anyway, the retry saves it again.
 
 If you would rather know loudly, set `failOnJiraError: true` and the run is
 marked failed when anything sent to Jira fails.

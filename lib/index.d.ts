@@ -41,6 +41,12 @@ declare namespace JiraCommentsReporter {
     requestTimeout?: number;
     /** Milliseconds for all Jira calls of the run together. Default 120000. */
     totalTimeout?: number;
+    /** Tries per Jira call on a 429 or 5xx answer, the first included. 1 turns retries off. Default 3. */
+    maxAttempts?: number;
+    /** Milliseconds one call may spend waiting between retries, in total. Default 30000. */
+    maxRetryWait?: number;
+    /** Milliseconds before the first retry when there is no Retry-After; doubled for each retry. Default 1000. */
+    retryBaseDelay?: number;
   }
 
   interface Counts {
