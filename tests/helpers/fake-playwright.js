@@ -34,13 +34,14 @@ function makeTest({
     location: { file: path.join(ROOT, file), line, column: 5 },
     results: fullResults,
     titlePath: () => ['', project, file, ...describes, title],
+    // The same rules as Playwright's TestCase.outcome().
     outcome() {
-      const last = fullResults[fullResults.length - 1];
-      if (!last || last.status === 'skipped') return 'skipped';
-      if (last.status === expectedStatus) {
-        return fullResults.length > 1 ? 'flaky' : 'expected';
-      }
-      return 'unexpected';
+      const ran = fullResults.filter((r) => r.status !== 'interrupted');
+      if (ran.every((r) => r.status === 'skipped')) return 'skipped';
+      const failures = ran.filter((r) => r.status !== expectedStatus);
+      if (!failures.length) return 'expected';
+      if (failures.length === ran.length) return 'unexpected';
+      return 'flaky';
     },
   };
 }
@@ -48,10 +49,14 @@ function makeTest({
 /**
  * Run a reporter over a list of fake tests the way Playwright would.
  */
-async function runReporter(reporter, tests, { duration = 5000 } = {}) {
+async function runReporter(reporter, tests, { duration = 5000, status, startTime, shard = null } = {}) {
   const suite = { allTests: () => tests };
-  reporter.onBegin({ rootDir: ROOT }, suite);
-  return reporter.onEnd({ status: tests.some((t) => t.outcome() === 'unexpected') ? 'failed' : 'passed', duration });
+  reporter.onBegin({ rootDir: ROOT, shard }, suite);
+  return reporter.onEnd({
+    status: status || (tests.some((t) => t.outcome() === 'unexpected') ? 'failed' : 'passed'),
+    duration,
+    startTime: startTime || new Date(),
+  });
 }
 
 // The smallest valid PNG: a 1x1 transparent pixel.

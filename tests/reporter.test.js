@@ -427,3 +427,64 @@ test('an http:// baseUrl to another host is a warning; loopback is not', async (
   await runReporter(new Reporter({ baseUrl: `http://192.0.2.1:${port}`, requestTimeout: 200 }), [makeTest({ title: 'a @PROJ-1' })]);
   assert.ok(out.warn.some((l) => l.includes('baseUrl uses http://')));
 });
+
+test('a run where no test has results (--list) sends nothing', async (t) => {
+  const out = captureConsole(t);
+  const jira = await withMock(t);
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = () => [makeTest({ title: 'a @PROJ-1', results: [] }), makeTest({ title: 'b @PROJ-2', results: [] })];
+  await runReporter(new Reporter({ baseUrl: jira.url, transitions: { fail: '41' } }), listed());
+  assert.equal(jira.requests.length, 0);
+  assert.ok(out.log.some((l) => l.includes('no test ran')));
+  await runReporter(new Reporter({ dryRun: true, outputDir: dir }), listed());
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('tests that did not run are their own category and block the transition', async (t) => {
+  captureConsole(t);
+  const jira = await withMock(t);
+  await runReporter(new Reporter({ baseUrl: jira.url, transitions: { pass: '31', fail: '41' }, assignOnFail: { accountId: 'x' } }), [
+    makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'boom' }] }] }),
+    makeTest({ title: 'b @PROJ-1', results: [] }),
+    makeTest({ title: 'c @PROJ-2', results: [] }),
+    makeTest({ title: 'd @PROJ-3' }),
+  ]);
+  assert.deepEqual(jira.requests.filter((r) => r.path.endsWith('/comment')).map((r) => r.key), ['PROJ-1', 'PROJ-3'], 'PROJ-2 had nothing that ran');
+  const body = JSON.parse(jira.requests.find((r) => r.key === 'PROJ-1' && r.path.endsWith('/comment')).body.toString()).body;
+  assert.match(body, /\*FAIL\*\{color\}: 0 of 2 tests passed, 1 failed, 0 skipped, 1 did not run\./);
+  assert.ok(body.includes('|b @PROJ\\-1|(?) did not run|0ms|'));
+  assert.match(body, /_Incomplete results: 1 linked test did not run\. The issue was not transitioned or reassigned\._/);
+  assert.equal(jira.requests.filter((r) => r.key === 'PROJ-1' && !r.path.endsWith('/comment')).length, 0, 'no transition, no assign');
+  assert.ok(jira.requests.some((r) => r.key === 'PROJ-3' && r.path.endsWith('/transitions')), 'a complete issue still transitions');
+});
+
+for (const status of ['interrupted', 'timedout']) {
+  test(`a ${status} run comments but never transitions or reassigns`, async (t) => {
+    const out = captureConsole(t);
+    const jira = await withMock(t);
+    await runReporter(
+      new Reporter({ baseUrl: jira.url, transitions: { pass: '31', fail: '41' }, assignOnFail: { accountId: 'x' } }),
+      [
+        makeTest({ title: 'a @PROJ-1', results: [{ status: 'failed', errors: [{ message: 'boom' }] }] }),
+        makeTest({ title: 'b @PROJ-2' }),
+        makeTest({ title: 'c @PROJ-3', results: [{ status: 'interrupted' }] }),
+      ],
+      { status },
+    );
+    assert.deepEqual(jira.requests.map((r) => `${r.method} ${r.key} ${r.path.split('/').pop()}`), ['POST PROJ-1 comment', 'POST PROJ-2 comment']);
+    const body = JSON.parse(jira.requests[0].body.toString()).body;
+    assert.match(body, /_Incomplete results: the run (was interrupted|hit its global timeout) before it finished\./);
+    assert.ok(out.log.some((l) => l.includes('PROJ-1') && l.includes('no transition or reassignment')));
+  });
+}
+
+test('a dry run records why the transition was held back', async (t) => {
+  captureConsole(t);
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await runReporter(new Reporter({ dryRun: true, outputDir: dir, transitions: { fail: '41' } }), scenario(), { status: 'interrupted' });
+  const list = JSON.parse(fs.readFileSync(path.join(dir, 'PROJ-123', 'attachments.json'), 'utf8'));
+  assert.equal(list.transition, null);
+  assert.deepEqual(list.heldBack, ['the run was interrupted before it finished']);
+});

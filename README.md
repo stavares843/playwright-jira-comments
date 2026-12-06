@@ -169,6 +169,28 @@ passes on retry counts as passed and is marked "flaky", and a `test.fail()` test
 that fails as expected counts as passed. When a test was retried, the comment
 shows the final attempt.
 
+### Tests that did not run
+
+A test with no completed attempt is counted as "did not run", which is not the
+same as skipped. That covers `--list`, the tests left over when
+`--max-failures` stops a run, and a test whose only attempt was interrupted.
+These tests are listed in the comment and counted in the summary line, but they
+never decide the verdict and never cause a transition:
+
+- If no test in the whole run has a result (`--list`, or a shard with nothing
+  to do), the reporter sends nothing at all.
+- If none of an issue's tests ran, that issue gets no comment.
+- If some of an issue's tests ran and some did not, the issue gets a comment
+  with the verdict of the tests that ran, a line saying the results are
+  incomplete, and no transition or reassignment.
+
+### Interrupted and timed out runs
+
+When the run ends with status `interrupted` (Ctrl+C, a signal) or `timedout`
+(the global `timeout` was hit), each issue still gets its comment, so the
+results that were gathered are not lost, but the comment starts with a line
+saying the run stopped early, and nothing is transitioned or reassigned.
+
 ## Screenshots
 
 Every image attachment on a test becomes a Jira attachment: the ones Playwright
