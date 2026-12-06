@@ -1,6 +1,6 @@
 export const DEFAULT_KEY_PATTERN = /[A-Z][A-Z0-9_]+-\d+/;
 
-export interface KeyMatchers {
+interface KeyMatchers {
   exact: RegExp;
   inTitle: RegExp;
   asTag: RegExp;
@@ -56,7 +56,7 @@ function keySource(pattern: unknown): { src: string; flags: string } {
   if (!src) throw new Error('keyPattern is empty');
   // Fail here, with a clear message, if the pattern does not compile.
   try {
-    new RegExp(src, flags); // eslint-disable-line no-new
+    new RegExp(src, flags);
   } catch (err: any) {
     throw new Error(`keyPattern is not a valid regular expression: ${err.message}`);
   }

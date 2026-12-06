@@ -1,19 +1,15 @@
-import { NO_CREDENTIALS, redact } from './config';
+import { redact } from './config';
 import type { Credentials } from './config';
 
 export class JiraError extends Error {
   declare status: number | undefined;
-  declare body: unknown;
-  declare notSent: boolean;
   /** No HTTP answer at all (network error or timeout), as opposed to an error answer. */
   declare noAnswer: boolean;
 
-  constructor(message: string, { status, body, notSent, noAnswer }: { status?: number; body?: unknown; notSent?: boolean; noAnswer?: boolean } = {}) {
+  constructor(message: string, { status, noAnswer }: { status?: number; noAnswer?: boolean } = {}) {
     super(message);
     this.name = 'JiraError';
     this.status = status;
-    this.body = body;
-    this.notSent = Boolean(notSent);
     this.noAnswer = Boolean(noAnswer);
   }
 }
@@ -26,7 +22,7 @@ interface SendOptions {
   breaker?: boolean;
 }
 
-export interface JiraTransition {
+interface JiraTransition {
   id: string | number;
   name?: string;
   to?: { name?: string };
@@ -52,7 +48,7 @@ export class JiraClient {
     maxAttempts = 3, maxRetryWait = 30_000, retryBaseDelay = 1000,
   }: {
     baseUrl: string;
-    credentials?: Credentials;
+    credentials: Credentials;
     requestTimeout?: number;
     deadline?: number;
     maxAttempts?: number;
@@ -69,13 +65,9 @@ export class JiraClient {
     this.stopped = undefined;
     // The slowest answer so far, to estimate how long the remaining calls take.
     this.slowest = 0;
-    if (credentials && credentials.type === 'basic' && credentials.email && credentials.apiToken) {
-      this.authorization = `Basic ${Buffer.from(`${credentials.email}:${credentials.apiToken}`).toString('base64')}`;
-    } else if (credentials && credentials.type === 'bearer' && credentials.token) {
-      this.authorization = `Bearer ${credentials.token}`;
-    } else {
-      throw new Error(NO_CREDENTIALS);
-    }
+    this.authorization = credentials.type === 'basic'
+      ? `Basic ${Buffer.from(`${credentials.email}:${credentials.apiToken}`).toString('base64')}`
+      : `Bearer ${credentials.token}`;
   }
 
   /** Milliseconds left before the deadline (totalTimeout), or Infinity. */
@@ -122,12 +114,12 @@ export class JiraClient {
   /** One HTTP call: { data }, or { error, retryAfter } for an error answer; throws when there is no answer. */
   async send(method: string, path: string, { json, body, headers = {}, breaker = true }: SendOptions = {}): Promise<{ data?: any; error?: undefined } | { error: JiraError; retryAfter: number | undefined; data?: undefined }> {
     if (this.stopped) {
-      throw new JiraError(`${method} ${path} not sent: Jira calls stopped after an earlier problem (${this.stopped})`, { notSent: true });
+      throw new JiraError(`${method} ${path} not sent: Jira calls stopped after an earlier problem (${this.stopped})`);
     }
     const remaining = this.timeLeft();
     if (remaining <= 0) {
       this.stop('totalTimeout reached');
-      throw new JiraError(`${method} ${path} not sent: totalTimeout reached`, { notSent: true });
+      throw new JiraError(`${method} ${path} not sent: totalTimeout reached`);
     }
     const byDeadline = remaining < this.requestTimeout;
     const limit = byDeadline ? remaining : this.requestTimeout;
@@ -181,7 +173,7 @@ export class JiraClient {
         : redact(String(text).slice(0, 300));
       const message = `${method} ${path} returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`;
       return {
-        error: new JiraError(message, { status: res.status, body: data }),
+        error: new JiraError(message, { status: res.status }),
         retryAfter: parseRetryAfter(res.headers.get('retry-after')),
       };
     }

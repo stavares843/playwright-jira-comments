@@ -1,7 +1,7 @@
 import type { Counts, Verdict } from './types';
 
 /** notRun and flaky are only shown when present. */
-export type SummaryCounts = Pick<Counts, 'total' | 'passed' | 'failed' | 'skipped'> & Partial<Pick<Counts, 'notRun' | 'flaky'>>;
+type SummaryCounts = Pick<Counts, 'total' | 'passed' | 'failed' | 'skipped'> & Partial<Pick<Counts, 'notRun' | 'flaky'>>;
 
 // Characters with meaning in Jira wiki markup. A backslash before any of them
 // renders the character itself.
@@ -16,7 +16,6 @@ const ICON_OR_SPECIAL = new RegExp(
   'gi',
 );
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 export function stripAnsi(text: unknown): string {
@@ -111,7 +110,7 @@ export const SHOT_REASONS = {
 };
 const LONGEST_REASON = Object.values(SHOT_REASONS).reduce((a, b) => (b.length > a.length ? b : a));
 
-export function screenshotNote(name: unknown, reason?: string): string {
+function screenshotNote(name: unknown, reason?: string): string {
   const shown = escapeText(shortTitle(String(name)).slice(0, 60));
   return `_Screenshot "${shown}" could not be uploaded${reason ? ` (${reason})` : ''}._`;
 }
@@ -247,7 +246,7 @@ function noteReserve(tests: CommentTest[], imageWidth?: number): number {
   return reserve;
 }
 
-export interface Fitted {
+interface Fitted {
   text: string;
   tests: CommentTest[];
   omitted: Omitted;

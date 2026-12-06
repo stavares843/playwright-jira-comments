@@ -1,18 +1,12 @@
 import { DEFAULT_KEY_PATTERN, compileKeyMatchers } from './keys';
 import type { Config, Env, Options } from './types';
 
-export const DEFAULTS: Record<string, unknown> = {
-  baseUrl: undefined,
+const DEFAULTS: Record<string, unknown> = {
   keyPattern: DEFAULT_KEY_PATTERN,
-  projects: undefined,
   annotationType: 'jira',
   partialIsFail: true,
-  transitions: undefined,
-  assignOnFail: undefined,
   screenshots: 'all',
-  imageWidth: undefined,
   maxErrorLength: 3000,
-  commentHeader: undefined,
   dryRun: false,
   outputDir: 'jira-dry-run',
   onlyOnCI: false,
@@ -23,14 +17,12 @@ export const DEFAULTS: Record<string, unknown> = {
   maxRetryWait: 30_000,
   retryBaseDelay: 1000,
   attachments: 'append',
-  runUrl: undefined,
-  expectedShards: undefined,
   commentInShards: true,
 };
 
 // Playwright copies reporter options into the JSON and blob reports that CI uploads,
 // so credentials are read from the environment only.
-export const SECRET_OPTIONS = ['email', 'apiToken', 'personalAccessToken'];
+const SECRET_OPTIONS = ['email', 'apiToken', 'personalAccessToken'];
 
 export function envFlag(value: string | undefined): boolean | undefined {
   if (value === undefined || value === '') return undefined;
@@ -87,12 +79,12 @@ export function secretOptionsPassed(options: object = {}): string[] {
   return SECRET_OPTIONS.filter((k) => (options as Record<string, unknown>)[k] !== undefined);
 }
 
-export const NO_CREDENTIALS = 'no Jira credentials: set JIRA_EMAIL and JIRA_API_TOKEN (Cloud) or JIRA_PAT (Server/Data Center)';
+const NO_CREDENTIALS = 'no Jira credentials: set JIRA_EMAIL and JIRA_API_TOKEN (Cloud) or JIRA_PAT (Server/Data Center)';
 
 export type Credentials = { type: 'basic'; email: string; apiToken: string } | { type: 'bearer'; token: string };
 
 /** JIRA_EMAIL with JIRA_API_TOKEN wins over JIRA_PAT; notes are worth printing. */
-export function resolveCredentials(env: Env): { credentials?: Credentials; notes: string[]; error?: string } {
+export function resolveCredentials(env: Env): ({ credentials: Credentials } | { error: string }) & { notes: string[] } {
   const email = env.JIRA_EMAIL || undefined;
   const apiToken = env.JIRA_API_TOKEN || undefined;
   const pat = env.JIRA_PAT || undefined;
@@ -168,9 +160,6 @@ export function resolveConfig(options: Options = {}, env: Env = process.env): Co
 
   if (config.baseUrl !== undefined) config.baseUrl = checkBaseUrl(config.baseUrl);
 
-  for (const k of ['requestTimeout', 'totalTimeout', 'screenshots', 'attachments', 'maxAttempts', 'maxRetryWait', 'retryBaseDelay']) {
-    if (config[k] === undefined) throw new Error(`${k} must be set, got undefined`);
-  }
   checkValues(config);
   return config as Config;
 }

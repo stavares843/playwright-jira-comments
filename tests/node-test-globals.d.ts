@@ -5,7 +5,6 @@ interface NodeProcess {
 }
 
 interface NodeRequire {
-  (id: string): any;
   resolve(id: string): string;
 }
 declare var require: NodeRequire;
@@ -22,14 +21,12 @@ declare namespace Buffer {
 
 declare module 'node:test' {
   function test(name: string, fn: test.Fn): Promise<void>;
-  function test(name: string, options: { skip?: boolean | string; timeout?: number }, fn: test.Fn): Promise<void>;
+  function test(name: string, options: { timeout?: number }, fn: test.Fn): Promise<void>;
   namespace test {
     interface TestContext {
-      title: string;
       after(fn: () => unknown): void;
       mock: {
         method<T extends object, K extends keyof T>(object: T, name: K, implementation?: (...args: any[]) => unknown): { mock: { calls: { arguments: any[] }[]; callCount(): number } };
-        timers: { enable(options?: { apis?: string[]; now?: number }): void; tick(ms: number): void };
       };
     }
     type Fn = (t: TestContext) => unknown;
@@ -37,7 +34,6 @@ declare module 'node:test' {
     function after(fn: () => unknown): void;
     function beforeEach(fn: () => unknown): void;
     function afterEach(fn: () => unknown): void;
-    function describe(name: string, fn: () => unknown): Promise<void>;
   }
   export = test;
 }
@@ -45,16 +41,11 @@ declare module 'node:test' {
 declare module 'node:assert/strict' {
   type Expected = RegExp | ((err: any) => boolean) | Error | object;
   interface Assert {
-    (value: unknown, message?: string | Error): asserts value;
     ok(value: unknown, message?: string | Error): asserts value;
     equal<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T;
-    notEqual(actual: unknown, expected: unknown, message?: string | Error): void;
     deepEqual<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T;
-    notDeepEqual(actual: unknown, expected: unknown, message?: string | Error): void;
     match(value: unknown, regexp: RegExp, message?: string | Error): void;
-    doesNotMatch(value: unknown, regexp: RegExp, message?: string | Error): void;
     throws(fn: () => unknown, expected?: Expected, message?: string | Error): void;
-    rejects(block: Promise<unknown> | (() => Promise<unknown>), expected?: Expected, message?: string | Error): Promise<void>;
   }
   const assert: Assert;
   export = assert;
@@ -73,9 +64,6 @@ declare module 'node:fs' {
 
 declare module 'node:http' {
   import type { EventEmitter } from 'node:events';
-  export interface Socket extends EventEmitter {
-    destroy(): void;
-  }
   export interface IncomingMessage extends EventEmitter {
     resume(): void;
     url?: string;
@@ -83,7 +71,6 @@ declare module 'node:http' {
     headers: Record<string, string | string[] | undefined>;
   }
   export interface ServerResponse {
-    destroyed: boolean;
     writeHead(status: number, headers?: Record<string, string>): void;
     end(body?: string): void;
   }

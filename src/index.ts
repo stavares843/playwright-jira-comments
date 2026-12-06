@@ -91,13 +91,13 @@ const EXTENSIONS: Record<string, string> = {
   'image/svg+xml': 'svg',
 };
 
-function slugify(text: unknown, max = 40): string {
+function slugify(text: unknown): string {
   const slug = String(text)
     .normalize('NFKD')
     .replace(/[^A-Za-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase()
-    .slice(0, max)
+    .slice(0, 40)
     .replace(/-+$/, '');
   return slug || 'screenshot';
 }
@@ -301,20 +301,14 @@ class JiraCommentsReporter implements Reporter {
       if (isInsecureBaseUrl(config.baseUrl)) {
         this.warn('baseUrl uses http://, so the Jira credentials are sent unencrypted. Use https://.');
       }
-      const { credentials, notes, error } = resolveCredentials(process.env);
-      for (const n of notes) this.log(n);
-      if (error) {
-        problems.push(error);
-        this.warn(`${error}; results were not sent.`);
+      const resolved = resolveCredentials(process.env);
+      for (const n of resolved.notes) this.log(n);
+      if ('error' in resolved) {
+        problems.push(resolved.error);
+        this.warn(`${resolved.error}; results were not sent.`);
         return;
       }
-      try {
-        client = new JiraClient({ ...config, baseUrl: config.baseUrl, credentials, deadline: Date.now() + config.totalTimeout });
-      } catch (err: any) {
-        problems.push(err.message);
-        this.warn(`${err.message}; results were not sent.`);
-        return;
-      }
+      client = new JiraClient({ ...config, baseUrl: config.baseUrl, credentials: resolved.credentials, deadline: Date.now() + config.totalTimeout });
     }
 
     const runId = newRunId();
