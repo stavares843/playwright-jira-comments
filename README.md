@@ -1,5 +1,7 @@
 # playwright-jira-comments
 
+[![npm](https://img.shields.io/npm/v/playwright-jira-comments)](https://www.npmjs.com/package/playwright-jira-comments)
+
 A Playwright reporter that posts your test results to the Jira issues they
 cover: one comment per issue, in Jira wiki markup, with a results table, the
 error for each failure and the screenshots shown inline.
