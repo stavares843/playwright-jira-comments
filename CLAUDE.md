@@ -17,7 +17,7 @@ Playwright reporter that posts one Jira wiki markup comment per linked issue, wi
 
 ## Release
 
-- Not published to npm yet. There is no release workflow.
+- Published to npm as `playwright-jira-comments` (0.1.0 on 2026-12-08, from her account). No release workflow yet.
 - `prepublishOnly` runs `npm test`.
 
 ## Rules
