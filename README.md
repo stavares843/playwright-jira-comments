@@ -66,10 +66,9 @@ uploaded and embedded inline, not linked to a separate report.
 ## Install
 
 ```sh
-npm install --save-dev github:stavares843/playwright-jira-comments
+npm install --save-dev playwright-jira-comments
 ```
 
-Not on npm yet: the first npm release is on December 8, 2026.
 
 Node 20 or newer, `@playwright/test` 1.42 or newer (the first version with test
 tags). The package is written in TypeScript, and its types for the reporter
