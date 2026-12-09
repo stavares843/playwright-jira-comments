@@ -1,6 +1,6 @@
 {
   "name": "playwright-jira-comments",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Playwright reporter that posts one Jira wiki markup comment per issue, with a results table, errors and inline screenshots",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
